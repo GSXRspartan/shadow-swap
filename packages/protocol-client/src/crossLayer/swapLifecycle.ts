@@ -25,7 +25,7 @@
  * escrow would fund a second one.
  */
 
-import type { SwapDirection } from './atomicSwap.js';
+import { checkProposedTimeouts, type SwapDirection } from './atomicSwap.js';
 
 /**
  * Stages, in the order a successful exchange passes through them. Ordered so a UI can show
@@ -108,6 +108,12 @@ export interface CrossLayerSwapRecord {
   readonly l2BaselineRaw?: string;
   readonly l1BaselineMicro?: string;
   readonly blockers?: readonly string[];
+  /**
+   * Durable, non-blocking facts a user must keep seeing — for example that the L1 output
+   * disappeared in a reorganisation after the L2 leg was funded. Unlike `blockers`, a warning
+   * never removes a refund path.
+   */
+  readonly warnings?: readonly string[];
   readonly updatedAtUnixMs: number;
 }
 
@@ -203,6 +209,38 @@ function l1FunderRole(direction: SwapDirection): 'USER' | 'MAKER' {
   return direction === 'L2_TO_L1' ? 'MAKER' : 'USER';
 }
 
+/** True when the record shows this client committed the L1 leg (it funds L1 and an output or submission exists). */
+function ownL1Committed(record: CrossLayerSwapRecord): boolean {
+  return record.l1OutputHashHex !== undefined || record.l1FundingTxId !== undefined;
+}
+
+/** True when the record shows this client committed the L2 leg. */
+function ownL2Committed(record: CrossLayerSwapRecord): boolean {
+  return record.l2FundingTxId !== undefined || record.l2EscrowComponent !== undefined;
+}
+
+/**
+ * The L1 funder's way home. Exists in every stage where its L1 output may still be locked,
+ * because "WAIT" with no end is exactly the trap a cross-layer route must never set.
+ */
+function l1FunderRecovery(record: CrossLayerSwapRecord, l1Refundable: boolean, why: string): ActionVerdict {
+  return l1Refundable
+    ? { action: 'REFUND_L1', reason: `${why} Your L1 output is past its refund height (${record.l1RefundHeight}); recover it now.` }
+    : { action: 'WAIT', reason: `${why} Your L1 output becomes refundable at height ${record.l1RefundHeight}; nothing can be done before then.` };
+}
+
+function l2FunderRecovery(record: CrossLayerSwapRecord, l2Expired: boolean, why: string): ActionVerdict {
+  return l2Expired
+    ? { action: 'REFUND_L2', reason: `${why} Your L2 escrow expired at epoch ${record.l2ExpiresAtEpoch}; recover it now.` }
+    : { action: 'WAIT', reason: `${why} Your L2 escrow becomes refundable at epoch ${record.l2ExpiresAtEpoch}; nothing can be done before then.` };
+}
+
+/** Maps a network label to the timing constants `checkProposedTimeouts` knows. */
+function timingNetwork(network: string): 'esmeralda' | 'mainnet' | undefined {
+  const base = network.split('@')[0]?.trim().toLowerCase();
+  return base === 'esmeralda' || base === 'mainnet' ? base : undefined;
+}
+
 export function nextAction(record: CrossLayerSwapRecord, position: ChainPosition): ActionVerdict {
   const l1Funder = l1FunderRole(record.direction);
   const isL1Funder = record.role === l1Funder;
@@ -217,10 +255,28 @@ export function nextAction(record: CrossLayerSwapRecord, position: ChainPosition
     };
   }
   if (record.stage === 'BLOCKED') {
-    return { action: 'NOTHING', reason: (record.blockers ?? ['This exchange cannot proceed.']).join(' ') };
+    // A blocked trade still owes this client its own funds back. Blocking must stop the trade,
+    // never the refund.
+    const why = (record.blockers ?? ['This exchange cannot proceed.']).join(' ');
+    if (isL1Funder && ownL1Committed(record)) return l1FunderRecovery(record, l1Refundable, why);
+    if (!isL1Funder && record.l2FundingTxId !== undefined) return l2FunderRecovery(record, l2Expired, why);
+    return { action: 'NOTHING', reason: why };
   }
-  if (TERMINAL_STAGES.includes(record.stage)) {
-    return { action: 'NOTHING', reason: `This exchange is finished (${record.stage.toLowerCase().replace(/_/g, ' ')}).` };
+  if (record.stage === 'SETTLED') {
+    return { action: 'NOTHING', reason: 'This exchange is finished (settled).' };
+  }
+  if (record.stage === 'L2_REFUNDED') {
+    // The L2 leg came home. For the L2 funder that is the end; the L1 funder still has an output out.
+    if (isL1Funder && ownL1Committed(record)) {
+      return l1FunderRecovery(record, l1Refundable, 'The L2 escrow was refunded, so this trade will not complete.');
+    }
+    return { action: 'NOTHING', reason: 'This exchange is finished (l2 refunded).' };
+  }
+  if (record.stage === 'L1_REFUNDED') {
+    if (!isL1Funder && ownL2Committed(record)) {
+      return l2FunderRecovery(record, l2Expired, 'The L1 output was refunded to its funder, so this trade will not complete.');
+    }
+    return { action: 'NOTHING', reason: 'This exchange is finished (l1 refunded).' };
   }
 
   switch (record.stage) {
@@ -229,25 +285,60 @@ export function nextAction(record: CrossLayerSwapRecord, position: ChainPosition
         ? { action: 'FUND_L1', reason: 'You hold the secret for this trade, so you fund the L1 leg first. Your escrow has the LATER deadline, which is what gives your counterparty time to act after you reveal.' }
         : { action: 'WAIT', reason: 'Waiting for your counterparty to fund the L1 leg. Nothing of yours is committed yet, and you can walk away at no cost.' };
     case 'L1_FUNDING_SUBMITTED':
+      if (isL1Funder && l1Refundable) {
+        return {
+          action: 'RESOLVE_UNKNOWN',
+          reason: `Your L1 funding was never seen confirmed and the chain is now past its refund height (${record.l1RefundHeight}). Read the chain: if the output exists it is refundable now; if it does not, it never committed and nothing is locked.`,
+        };
+      }
       return { action: 'WAIT', reason: 'The L1 escrow has been submitted but not confirmed. Do not fund the L2 leg until the L1 output is confirmed and its amount and hash lock have been read from chain.' };
-    case 'L1_FUNDED':
-      if (isL1Funder) return { action: 'WAIT', reason: 'Waiting for your counterparty to fund the L2 escrow against the hash in your L1 output.' };
+    case 'L1_FUNDED': {
+      if (isL1Funder) {
+        return l1FunderRecovery(record, l1Refundable, 'Waiting for your counterparty to fund the L2 escrow against the hash in your L1 output.');
+      }
       if (l2Expired) {
         return { action: 'NOTHING', reason: `The L2 deadline (epoch ${record.l2ExpiresAtEpoch}) has already passed, so funding now would create an escrow that could be refunded before it could be claimed. Do not fund.` };
       }
+      // Re-check the deadlines against the LIVE position at the moment of commitment: the L1
+      // funder chose them, and time has passed since the offer was read.
+      const network = timingNetwork(record.network);
+      if (network === undefined) {
+        return { action: 'NOTHING', reason: `No chain timing is recorded for ${record.network}, so the deadlines cannot be checked. Do not fund.` };
+      }
+      const check = checkProposedTimeouts(
+        { l1RefundHeight: record.l1RefundHeight, l2ExpiresAtEpoch: record.l2ExpiresAtEpoch },
+        { network, l1TipHeight: position.l1TipHeight, l2CurrentEpoch: position.l2CurrentEpoch },
+      );
+      if (!check.safe) return { action: 'NOTHING', reason: `${check.reason} Do not fund.` };
       return { action: 'FUND_L2', reason: 'The L1 escrow is confirmed and its hash lock matches. Funding the L2 leg commits your side; you recover it only after its deadline if the trade does not complete.' };
+    }
     case 'L2_FUNDING_SUBMITTED':
+      if (isL1Funder) {
+        // L1 refundable implies the (earlier) L2 deadline has also passed, so a refund cannot race a claim.
+        return l1Refundable
+          ? l1FunderRecovery(record, true, 'Your counterparty\'s L2 funding was never confirmed.')
+          : { action: 'WAIT', reason: 'The L2 escrow has been submitted but not confirmed.' };
+      }
+      if (l2Expired) {
+        return {
+          action: 'RESOLVE_UNKNOWN',
+          reason: `Your L2 funding was never seen confirmed and its deadline (epoch ${record.l2ExpiresAtEpoch}) has passed. Read the chain: if the escrow exists it is refundable now; if it does not, it never committed and nothing is locked.`,
+        };
+      }
       return { action: 'WAIT', reason: 'The L2 escrow has been submitted but not confirmed.' };
     case 'BOTH_FUNDED':
       if (isL1Funder) {
-        return l2Expired
-          ? { action: 'WAIT', reason: `The L2 escrow expired at epoch ${record.l2ExpiresAtEpoch}, so it can no longer be claimed and your counterparty will recover it. Your own L1 escrow becomes refundable at height ${record.l1RefundHeight}.` }
-          : { action: 'CLAIM_L2', reason: 'Claim the L2 escrow with your preimage. This publishes the preimage on L2, which is what lets your counterparty take the L1 side.' };
+        if (!l2Expired) return { action: 'CLAIM_L2', reason: 'Claim the L2 escrow with your preimage. This publishes the preimage on L2, which is what lets your counterparty take the L1 side.' };
+        return l1Refundable
+          ? l1FunderRecovery(record, true, `The L2 escrow expired at epoch ${record.l2ExpiresAtEpoch} unclaimed, so this trade will not complete.`)
+          : { action: 'WAIT', reason: `The L2 escrow expired at epoch ${record.l2ExpiresAtEpoch}, so it can no longer be claimed and your counterparty will recover it. Your own L1 escrow becomes refundable at height ${record.l1RefundHeight}.` };
       }
       return l2Expired
         ? { action: 'REFUND_L2', reason: `Your L2 escrow expired at epoch ${record.l2ExpiresAtEpoch} unclaimed. Recover it.` }
         : { action: 'WAIT', reason: 'Waiting for your counterparty to claim the L2 escrow, which publishes the preimage you need for the L1 side.' };
     case 'PREIMAGE_REVEALED':
+      // The L1 funder already holds the L2 funds; refunding L1 now would take both sides, so it
+      // is never offered here even though the script would allow it after the refund height.
       if (isL1Funder) return { action: 'WAIT', reason: 'You have the L2 funds. Waiting for your counterparty to claim the L1 side with the revealed preimage.' };
       return l1Refundable
         ? { action: 'CLAIM_L1', reason: `The preimage is public on L2. Claim the L1 output NOW: it is already past its refund height (${record.l1RefundHeight}), so the funder may recover it at any moment and you would be racing them.` }
