@@ -46,7 +46,7 @@ const STATE_EXPLANATION: Record<OperationState, string> = {
 };
 
 const CLAIMED_EXPLANATION =
-  'Marked as confirmed in your browser history. Use "Verify on chain" below to get an authoritative answer directly from the network.';
+  'Stored in this browser as CONFIRMED. Local storage can be edited by any script on this origin, so this is a claim, not proof. Use "Verify against the chain" below to get an authoritative answer directly from the network.';
 
 export function ActivityPage() {
   const { executionWallets, walletBridge, wallet, market, bundleFor } = useApp();
