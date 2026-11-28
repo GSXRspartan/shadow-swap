@@ -246,7 +246,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           style={{ maxWidth: 'var(--shell-max)', margin: '0 auto', padding: '0 var(--s-4)', minHeight: 'var(--nav-h)', gap: 'var(--s-4)' }}
         >
           <Link to="/" className="row" style={{ gap: 'var(--s-3)', flex: 'none', textDecoration: 'none' }} aria-label="Shadow Swap — home">
-            <ProtocolMark />
+            <ProtocolMark size={36} />
             {/* Hidden below 1024px by the stylesheet: on a narrow header the
                 wordmark is what overflows under wider font metrics, and the
                 mark + wordmark pair keeps its identity through the link's
@@ -262,10 +262,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 key={item.to}
                 to={item.to}
                 className={({ isActive }) => `btn btn--sm ${isActive ? '' : 'btn--ghost'}`.trim()}
-                /* The active route is one of the few places the lime accent is
-                   used: it marks "where you are" and nothing else. */
+                /* The active route is a SELECTED state, so it takes Shadow's
+                   neon purple; cyan is reserved for things you can press. */
                 style={({ isActive }) =>
-                  isActive ? { background: 'var(--surface-3)', color: 'var(--text-1)', boxShadow: 'inset 0 -2px 0 var(--accent)' } : undefined
+                  isActive ? { background: 'var(--brand-wash)', color: 'var(--text-1)', boxShadow: 'inset 0 -2px 0 var(--brand)' } : undefined
                 }
               >
                 {item.label}

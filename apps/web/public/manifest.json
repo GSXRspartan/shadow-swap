@@ -1,23 +1,35 @@
 {
   "name": "Shadow Swap (testnet)",
   "short_name": "Shadow Swap",
-  "description": "Shadow Swap — non-custodial liquidity and NFT trading on Tari's Ootle network. Trade Tari assets, provide liquidity, explore NFT markets. Experimental software on a test network.",
+  "description": "Shadow Swap \u2014 non-custodial liquidity and NFT trading on Tari's Ootle network. Trade Tari assets, provide liquidity, explore NFT markets. Experimental software on a test network.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#080a0e",
-  "theme_color": "#080a0e",
+  "background_color": "#0c0c19",
+  "theme_color": "#0c0c19",
   "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
     {
       "src": "/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
-    },
-    {
-      "src": "/icon-maskable.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "maskable"
     }
   ]
 }

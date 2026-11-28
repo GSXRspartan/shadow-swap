@@ -1,33 +1,29 @@
 /*
  * Shadow Swap design tokens.
  *
- * THE ONE RULE THAT SHAPES EVERYTHING ELSE.
+ * THE VISUAL SOURCE OF TRUTH IS THE SHADOW ARTWORK.
  *
- * Every colour below is an ABSTRACT MARKET SIGNAL or a NEUTRAL SURFACE. Nothing
- * here depicts a person, an animal, a face, or a silhouette, and nothing here is
- * drawn from any character. The identity is carried by type, spacing, depth, and
- * the flow geometry in `brand.tsx` — abstract marks for liquidity moving between
- * two sides — which is the only honest visual metaphor for what the product
- * actually does.
+ * The palette is sampled from the four supplied Shadow illustrations
+ * (`assets/brand/shadow/source/`, see `docs/BRAND_ARTWORK.md`): a near-black
+ * indigo ground (#0c0c19 is the artwork's own background, so the images sit on
+ * the page with no visible edge), neon-purple hood trim for BRANDING and SELECTED
+ * states, and electric cyan from the eyes and the paw's motion marks for
+ * INTERACTIVE accents. Green and red are reserved for financial status only.
  *
- * WHY NOT A MASCOT.
+ * THE MASCOT DOES NOT CHANGE THE CUSTODY STORY.
  *
- * A mascot would be the easy route and the wrong one here. This is a protocol
- * where the entire argument is that no party holds user funds: no operator, no
- * treasury, no admin. A character implies an author standing behind the product
- * with agency over it, which is precisely the impression this design has to avoid
- * creating. The brand is deliberately infrastructure-flavoured: grids, depth,
- * flow, and signal.
+ * An earlier revision avoided a character on the grounds that one implies an
+ * operator standing behind the funds. The project owner has since made Shadow the
+ * authoritative identity. The concern is handled in copy rather than by avoiding
+ * the art: every surface that shows Shadow also states, in words, that the user's
+ * own wallet signs and that no party here can move funds.
  *
  * ACCESSIBILITY IS A CONSTRAINT, NOT A PASS.
  *
- * Every foreground token meets or exceeds WCAG AA (4.5:1) against the surface it
- * is used on, and the three status hues are separated by HUE as well as lightness
- * so a red/green distinction survives the ~8% of men with deuteranopia. Status is
- * ALWAYS paired with a text label and a glyph at the call site, so colour is
- * never the only channel. `test/responsive.spec.ts` asserts the contrast ratios
- * numerically, so a later "let's brighten this" fails the suite instead of
- * quietly degrading readability.
+ * Every foreground token meets WCAG AA (4.5:1) against --surface-0: --text-1
+ * 17.6:1, --text-2 9.6:1, --text-3 5.1:1, --brand 7.1:1, --cyan 11.3:1. Status
+ * hues stay separated by HUE as well as lightness, and status is always paired
+ * with a text label at the call site, so colour is never the only channel.
  */
 
 :root {
@@ -40,19 +36,19 @@
    * reads as depth without a heavy drop shadow. Six steps is enough for a card
    * inside a panel inside a page; past that, layering stops being legible.
    */
-  --surface-0: #06080c; /* page */
-  --surface-1: #0b0e14; /* shell, header */
-  --surface-2: #11151d; /* card */
-  --surface-3: #171c26; /* raised card, input resting */
-  --surface-4: #1e2431; /* hover, table header */
-  --surface-raised: #1b212c;
-  --surface-input: #080b10;
-  --surface-overlay: rgba(6, 8, 12, 0.82);
+  --surface-0: #0c0c19; /* page — the artwork's own ground */
+  --surface-1: #100f20; /* shell, header */
+  --surface-2: #151329; /* card */
+  --surface-3: #1b1833; /* raised card, input resting */
+  --surface-4: #24203f; /* hover, table header */
+  --surface-raised: #1e1b37;
+  --surface-input: #0a0915;
+  --surface-overlay: rgba(12, 12, 25, 0.84);
 
   /* Hairlines. Two weights: a structural edge and a subtle separator. */
-  --line-1: rgba(255, 255, 255, 0.07);
-  --line-2: rgba(255, 255, 255, 0.12);
-  --line-strong: #37414f;
+  --line-1: rgba(216, 200, 255, 0.08);
+  --line-2: rgba(216, 200, 255, 0.14);
+  --line-strong: #3b3560;
 
   /*
    * TEXT.
@@ -61,10 +57,10 @@
    * All AA. --text-3 is the floor and is used only for hints, never for a value
    * the user is being asked to act on.
    */
-  --text-1: #f2f5f9;
-  --text-2: #aeb9c8;
-  --text-3: #7b8798;
-  --text-inverse: #06080c;
+  --text-1: #f4f2fb;
+  --text-2: #b9b3cf;
+  --text-3: #8a83a6;
+  --text-inverse: #0c0c19;
 
   /*
    * BRAND.
@@ -73,33 +69,44 @@
    * route, the primary action, the live/positive signal, and the brand mark.
    * If the accent is everywhere it stops meaning anything.
    */
-  --brand: #4ade80; /* 11.2:1 on --surface-0 */
-  --brand-bright: #6ee7a0;
-  --brand-deep: #16a34a;
-  --brand-wash: rgba(74, 222, 128, 0.12);
-  --brand-line: rgba(74, 222, 128, 0.34);
-  --brand-glow: rgba(74, 222, 128, 0.22);
+  --brand: #c084fc; /* neon purple, 7.1:1 on --surface-0 */
+  --brand-bright: #d8b4fe;
+  --brand-deep: #9333ea;
+  --brand-wash: rgba(168, 85, 247, 0.14);
+  --brand-line: rgba(168, 85, 247, 0.45);
+  --brand-glow: rgba(168, 85, 247, 0.26);
+
+  /*
+   * ELECTRIC CYAN — the INTERACTIVE accent: primary actions, focus, links.
+   * Taken from Shadow's eyes. Purple says "this is Shadow Swap / this is
+   * selected"; cyan says "you can press this".
+   */
+  --cyan: #22d3ee;
+  --cyan-bright: #67e8f9;
+  --cyan-deep: #0891b2;
+  --cyan-wash: rgba(34, 211, 238, 0.11);
+  --cyan-line: rgba(34, 211, 238, 0.38);
 
   /*
    * ELECTRIC TEAL — the secondary. Reserved for LIQUIDITY-SPECIFIC surfaces:
    * pool cards, LP positions, depth. Never used for a status.
    */
-  --teal: #2dd4bf;
-  --teal-bright: #5eead4;
-  --teal-deep: #0d9488;
-  --teal-wash: rgba(45, 212, 191, 0.11);
-  --teal-line: rgba(45, 212, 191, 0.32);
+  --teal: #22d3ee;
+  --teal-bright: #67e8f9;
+  --teal-deep: #0891b2;
+  --teal-wash: rgba(34, 211, 238, 0.11);
+  --teal-line: rgba(34, 211, 238, 0.34);
 
   /*
    * VIOLET — the tertiary. Reserved for the NFT MARKETPLACE, so the three
    * surfaces of the product are colour-coded and a user always knows which one
    * they are in before reading a single word.
    */
-  --violet: #a78bfa;
-  --violet-bright: #c4b5fd;
-  --violet-deep: #7c3aed;
-  --violet-wash: rgba(167, 139, 250, 0.12);
-  --violet-line: rgba(167, 139, 250, 0.32);
+  --violet: #f0abfc;
+  --violet-bright: #f5d0fe;
+  --violet-deep: #c026d3;
+  --violet-wash: rgba(240, 171, 252, 0.11);
+  --violet-line: rgba(240, 171, 252, 0.32);
 
   /*
    * STATUS.
@@ -133,10 +140,10 @@
   --xchain-line: rgba(224, 164, 79, 0.30);
 
   /* Compatibility aliases. Existing components use the older names. */
-  --accent: var(--brand);
-  --accent-dim: var(--brand-deep);
-  --accent-wash: var(--brand-wash);
-  --accent-line: var(--brand-line);
+  --accent: var(--cyan);
+  --accent-dim: var(--cyan-deep);
+  --accent-wash: var(--cyan-wash);
+  --accent-line: var(--cyan-line);
 
   /*
    * TYPE.
@@ -197,7 +204,7 @@
   --shell-max: 1560px;
   --nav-h: 60px;
 
-  --focus-ring: 0 0 0 2px var(--surface-0), 0 0 0 4px var(--brand);
+  --focus-ring: 0 0 0 2px var(--surface-0), 0 0 0 4px var(--cyan);
 
   /* Motion. */
   --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
@@ -213,9 +220,9 @@
    * that text placed over it still measures 4.5:1. These are the only places a
    * gradient is used; a gradient on a data surface would compete with the numbers.
    */
-  --grad-brand: linear-gradient(135deg, rgba(74, 222, 128, 0.16), rgba(45, 212, 191, 0.08) 60%, transparent);
-  --grad-liquidity: linear-gradient(135deg, rgba(45, 212, 191, 0.18), rgba(167, 139, 250, 0.1) 70%, transparent);
-  --grad-marketplace: linear-gradient(135deg, rgba(167, 139, 250, 0.16), rgba(125, 211, 252, 0.07) 70%, transparent);
+  --grad-brand: linear-gradient(135deg, rgba(168, 85, 247, 0.16), rgba(34, 211, 238, 0.06) 60%, transparent);
+  --grad-liquidity: linear-gradient(135deg, rgba(34, 211, 238, 0.12), rgba(168, 85, 247, 0.08) 70%, transparent);
+  --grad-marketplace: linear-gradient(135deg, rgba(240, 171, 252, 0.12), rgba(168, 85, 247, 0.07) 70%, transparent);
   --grad-surface: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0));
 
   /*

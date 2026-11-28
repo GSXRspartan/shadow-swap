@@ -24,12 +24,12 @@ import {
   CROSS_LAYER_INVITATION_MAX_CHARS,
   SWAP_STAGES,
   accountOwnerPublicKey,
+  assessSwap,
   capabilityGaps,
   decodeCrossLayerEscrow,
-  describeSwap,
   escrowAsFundedLeg,
   escrowChainForOffer,
-  nextAction,
+  marketplaceCurrentEpoch,
   parseCrossLayerInvitation,
   planSigners,
   restoreSwap,
@@ -39,6 +39,8 @@ import {
   type CrossLayerSwapRecord,
   type CrossLayerVerdict,
   type FundedLegState,
+  type ObservedChainPosition,
+  type SwapAssessment,
   type SwapDirection,
   type WalletKind,
 } from '@tari-ootle/protocol-client';
@@ -46,7 +48,8 @@ import { useApp } from '../state/AppContext.js';
 import { activeDeployment, crossLayerAvailability, isTrustedCrossLayerTemplate } from '../services/protocolDeployment.js';
 import { formatAddress } from '../lib/format.js';
 import { normalizeError } from '../lib/errorMessage.js';
-import { Badge, Card, CardHeader, DataRow, Notice } from './primitives.js';
+import { Card, CardHeader, DataRow, Notice } from './primitives.js';
+import { TransactionState, swapStageVisual } from './TransactionState.js';
 
 const STORE_KEY = 'shadowswap.xlayer.swap.v1';
 
@@ -186,9 +189,17 @@ export function CrossLayerMarketPanel() {
     }
   }, [invitationText, direction, walletBridge, config.network, wallet.account, persist]);
 
-  const action = useMemo(
-    () => (record === undefined ? undefined : nextAction(record, { l2CurrentEpoch: 0, l1TipHeight: 0 })),
-    [record],
+  // The live chain position, with UNREAD values left undefined. A browser can read the L2 epoch
+  // from the verified indexer, but no browser API exposes the Minotari L1 tip; substituting zero
+  // for either would let a stale deadline look live (see `assessSwap`).
+  const position = useMemo<ObservedChainPosition>(() => {
+    const epoch = marketplaceCurrentEpoch();
+    return /^\d+$/.test(epoch) && epoch !== '0' ? { l2CurrentEpoch: Number(epoch) } : {};
+  }, [wallet.identityEpoch, record]);
+
+  const assessment = useMemo<SwapAssessment | undefined>(
+    () => (record === undefined ? undefined : assessSwap(record, position)),
+    [record, position],
   );
 
   return (
@@ -336,12 +347,27 @@ export function CrossLayerMarketPanel() {
           </Notice>
         ) : (
           <>
-            <Badge tone={record.stage === 'SETTLED' ? 'ok' : record.stage === 'BLOCKED' || record.stage === 'UNKNOWN' ? 'warn' : 'neutral'}>
-              {record.stage}
-            </Badge>
+            <TransactionState {...swapStageVisual(record.stage, assessment)} />
             <DataRow label="Swap id" value={record.swapId} />
-            <DataRow label="Stage" value={describeSwap(record, { l2CurrentEpoch: 0, l1TipHeight: 0 })} />
-            {action !== undefined && <DataRow label="Next action" value={`${action.action}: ${action.reason}`} />}
+            <DataRow label="Stage" value={describeStage(record)} />
+            {assessment !== undefined && (
+              <DataRow
+                label="Next action"
+                value={assessment.action === 'NEEDS_CHAIN_READ' ? `Chain read needed: ${assessment.reason}` : `${assessment.action}: ${assessment.reason}`}
+                tone={assessment.action === 'NEEDS_CHAIN_READ' || assessment.action === 'RESOLVE_UNKNOWN' ? 'warn' : undefined}
+              />
+            )}
+            <DataRow label="Current L2 epoch" value={position.l2CurrentEpoch === undefined ? 'not read — connect to a verified indexer' : String(position.l2CurrentEpoch)} tone={position.l2CurrentEpoch === undefined ? 'warn' : undefined} />
+            <DataRow label="Current L1 height" value="not readable in a browser — supplied by your local L1 wallet companion" tone="warn" />
+            {assessment?.recovery !== undefined && (
+              <DataRow
+                label="Your refund path"
+                value={`${assessment.recovery.leg} escrow, refundable from ${assessment.recovery.opensAt.unit === 'L1_HEIGHT' ? `L1 height ${assessment.recovery.opensAt.value}` : `L2 epoch ${assessment.recovery.opensAt.value}`}${assessment.recovery.openNow === true ? ' — open now' : assessment.recovery.openNow === false ? ' — not yet' : ''}.`}
+              />
+            )}
+            {(assessment?.warnings ?? []).map((w) => (
+              <Notice key={w} tone="danger" title="Chain reorganisation">{w}</Notice>
+            ))}
             <DataRow label="Stages" value={SWAP_STAGES.join(' → ')} />
             {record.stage === 'UNKNOWN' && (
               <Notice tone="warn" title="A submission's outcome is unknown">
@@ -354,6 +380,11 @@ export function CrossLayerMarketPanel() {
       </Card>
     </div>
   );
+}
+
+function describeStage(record: CrossLayerSwapRecord): string {
+  const where = record.direction === 'L2_TO_L1' ? 'L2 TARI for L1 XTM' : 'L1 XTM for L2 TARI';
+  return `${where}, stage ${record.stage}.`;
 }
 
 function describeVerdict(verdict: CrossLayerVerdict): string {

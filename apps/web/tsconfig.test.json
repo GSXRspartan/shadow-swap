@@ -43,7 +43,8 @@
     "src/pages/CrossLayerMarketPage.tsx",
     "src/components/SupportDevelopmentPanel.tsx",
     "src/pages/SupportPage.tsx",
-    "src/components/ProtocolMark.tsx"
+    "src/components/ProtocolMark.tsx",
+    "src/components/TransactionState.tsx"
   ],
   "exclude": ["src/services/envSource.ts"]
 }
