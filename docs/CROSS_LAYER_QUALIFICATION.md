@@ -252,8 +252,8 @@ be watching.
 |---|---|---|
 | L2 escrow fund / claim / refund, through the user's own wallet | **Ready for supervised live testnet execution** | Publish the template (§5 step 4), then run 10a–10f of the operator runbook |
 | L1 HTLC fund / claim / refund, through the local companion | **Ready for supervised live testnet execution** | A console wallet with gRPC and a funded testnet balance |
-| TARI → XTM, end to end incl. both refunds | **Ready for supervised live testnet execution at MINIMAL value only** | The known residual loss is not cryptographically prevented (`CROSS_LAYER_ATOMICITY_REVIEW.md`). Before meaningful value: pin the unversioned-input property in wallet conformance, and measure lock contention on Esmeralda (that review §8) |
-| XTM → TARI, end to end incl. both refunds | **Ready for supervised live testnet execution at MINIMAL value only** | As above |
+| TARI → XTM, end to end incl. both refunds | **NOT READY — live trading recommended to stay disabled** | `CROSS_LAYER_ATOMICITY_DECISION.md`: the L2 claim can be deterministically aborted by the counterparty. Either the upstream lock fix, or a measured result that a claim with unpredictable inputs cannot be aborted |
+| XTM → TARI, end to end incl. both refunds | **NOT READY — live trading recommended to stay disabled** | As above |
 | L1 amount verification by minimum value promise | **Implemented + synthetically qualified**; the wallet side is **patched and tested upstream-style** (3/3 HTLC tests at `v6.3.0-pre.6`; the control fails on stock) | Observed live (`FIRST_LIVE_SWAP.md` step 13, checklist in the patch README) |
 | L1 amount verification by commitment opening | **Implemented + synthetically qualified** (real Ristretto arithmetic) | A wallet that can export `(value, mask)`; no stock gRPC does |
 | Interrupted-swap recovery, duplicate submission, reload | **Implemented + synthetically qualified** | Runbook 10e/10f |
@@ -265,9 +265,20 @@ be watching.
 | Sapient Android (WalletConnect) | **Implemented upstream, not qualified here** | The connector's opt-in transport needs a pairing test |
 | Browser-native L1 signing | **Blocked** | `docs/L1_DAPP_INTERFACE_PROPOSAL.md`; no wallet implements `tari_l1*` |
 | Which engine Esmeralda runs today | **Blocked in this environment** (proxy 403) | `node tools/l1-companion/check-network.mjs --base-node-grpc 127.0.0.1:18142`. It does not gate publication or behaviour (both cohorts qualified). It DOES gate the app if the indexer reports a version this build was never verified against (0.56/0.57): runbook §11a |
-| Atomicity under a disclosing-but-failed claim | **Failure handling repaired** (§2b); the loss itself is **not prevented** and is reachable by an adversary who contends for the escrow's lock — demonstrated by engine test h13 and two simulator attack tests | Only the two-phase claim of `CROSS_LAYER_ATOMICITY_REVIEW.md` §5A removes the profit; a true guarantee needs the upstream lock fix (§5D) |
+| Atomicity under a disclosing-but-failed claim | **Exploitable.** The claim can be deterministically aborted by a counterparty mirroring its input set — MEASURED in an isolated multi-validator harness (`tools/contention-measurement/`) | The upstream lock fix, or a measured result that unpredictable claim inputs cannot be aborted (`CROSS_LAYER_ATOMICITY_DECISION.md` §5) |
 | Epoch ⇄ L1 clock coupling the deadline checks rely on | **Synthetically qualified** against upstream constants and a published activation point | `check-network.mjs` clock agreement on the live network |
 | Anything on mainnet | **Mainnet unqualified** | Out of scope; the companion refuses mainnet outright |
+
+## 3b. Design decision (round 6, 2026-11-29)
+
+`docs/CROSS_LAYER_ATOMICITY_DECISION.md` compares the current SHA-HTLC (A), a two-phase reservation
+(B, built here as `templates/cross_layer_htlc_v2` with 7/7 engine tests, unpublished), and
+RFC-0310's adaptor-signature settlement (C). **All three let an adversary end with both assets**,
+for the same reason: the Ootle-side claim is contendable and the Ootle-side refund is time-based.
+The decision is to keep live cross-layer trading disabled, which is also its current structural
+state (`crossLayerHtlcTemplates` is empty on every network, so the market reports itself
+unavailable). Two candidate routes out are named there, the cheaper one being an upstream change to
+how an input's lock type is chosen.
 
 ## 4. Blocked
 

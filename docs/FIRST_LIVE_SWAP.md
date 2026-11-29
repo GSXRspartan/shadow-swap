@@ -7,6 +7,15 @@ in both directions plus both independent refunds. Every command is from
 **Nothing here has been executed by Shadow Swap's tooling or by any assistant.** Steps marked
 **[funds]** spend testnet value; step 8 is **[permanent]**. Mainnet is out of scope throughout.
 
+> ## ⛔ SUPERSEDED — do not follow this guide
+>
+> `docs/CROSS_LAYER_ATOMICITY_DECISION.md` recommends **keeping live cross-layer trading
+> disabled**. A counterparty can deterministically abort the L2 claim, using an address this
+> protocol hands it in the invitation — measured in `tools/contention-measurement/`. Step 8 of this
+> guide publishes a permanent contract and steps 13-14 move value; neither should be done until
+> that decision is revisited. The guide is kept because every step in it is still correct about
+> HOW, and because the measurement that would change the decision is step 3's successor.
+>
 > **Use minimal amounts.** A known loss scenario is not cryptographically prevented: a counterparty
 > can learn your preimage from a claim that does not commit, and can contend for the escrow's lock
 > to keep it from committing. The attack's profit scales with the swap; its cost does not. Read

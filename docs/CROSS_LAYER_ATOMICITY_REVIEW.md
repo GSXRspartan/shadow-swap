@@ -335,6 +335,20 @@ Risk reductions, explicitly **not** guarantees:
 
 ## 9. Recommendation
 
+> **Updated by `docs/CROSS_LAYER_ATOMICITY_DECISION.md` (round 6).** Two things in this review are
+> now settled by measurement rather than reading, and one claim of mine was wrong:
+>
+> 1. **Adaptor signatures DO exist upstream** — in **tari-ootle**, not Minotari. §4.2's grep covered
+>    the wrong repository. The conclusion (do not adopt them for this threat) survives, but it is
+>    re-derived from RFC-0310 and from `extract` in `crates/wallet/crypto/src/adaptor.rs`.
+> 2. **The contention attack is deterministic, not probabilistic.** §3.5-§3.6 argued an adversary
+>    cannot buy or grind priority and would need sustained flooding. That is true for a griefing
+>    transaction that shares only the escrow — measured: the claim commits. But one that *mirrors
+>    the claim's whole input set* aborts it outright, and the extra input it needs is the claimant's
+>    L2 account, which the invitation exchanges. The §3.6 cost estimate does not apply.
+> 3. Consequently the §9.3 plan ("pin the unversioned property, then measure") has been carried out,
+>    and the answer is: **keep live trading disabled.**
+
 1. **Do not fund real swaps, publish, or enable mainnet.** Unchanged.
 2. **Correct the repository's own status.** The end-to-end routes are *not* "ready for supervised
    live testnet execution" at meaningful value. `docs/CROSS_LAYER_QUALIFICATION.md` §3a is updated
