@@ -24,6 +24,8 @@ export * from './crossLayer/l1Adapter.js';
 export * from './crossLayer/l1Companion.js';
 export * from './crossLayer/acceptanceHarness.js';
 export * from './crossLayer/swapLifecycle.js';
+export * from './crossLayer/l1AmountVerification.js';
+export * from './crossLayer/companionRecord.js';
 export * from './crossLayer/swapRecovery.js';
 export * from './crossLayer/escrowCalls.js';
 export * from './crossLayer/witnessRecovery.js';

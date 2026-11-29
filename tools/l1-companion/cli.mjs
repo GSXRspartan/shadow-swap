@@ -3,6 +3,7 @@
 // same executor the browser uses, against your local Minotari console wallet.
 //
 //   node tools/l1-companion/cli.mjs status --record shadowswap-<id>.json [--l2-epoch N | --indexer URL]
+//                                       [--opening opening-<id>.json]   an offered commitment opening
 //   node tools/l1-companion/cli.mjs fund   --record ... --l2-epoch N --yes
 //   node tools/l1-companion/cli.mjs claim  --record ... --escrow-state escrow-<id>.json --yes
 //                                       (or --revealed-preimage <hex>; either way it is SHA-256-checked)
@@ -16,7 +17,7 @@
 // record back to the same file for the browser to import. Testnets only: a mainnet record or
 // network is refused (protocol-client L1_APPROVED_NETWORKS).
 import fs from 'node:fs';
-import { createCompanion, pc } from './companion.mjs';
+import { createCompanion, openCommitment, pc } from './companion.mjs';
 import { fileCustody } from './custody.mjs';
 
 function args(argv) {
@@ -72,6 +73,10 @@ export async function run(argv, env = process.env, deps = {}) {
     fs.writeFileSync(opts.record, pc.serializeSwap(r));
   };
   const revealed = typeof opts['revealed-preimage'] === 'string' ? opts['revealed-preimage'].toLowerCase() : undefined;
+  // An opening offered for the funder's output. Its source does not matter: it is checked
+  // against the commitment THIS companion read from the base node, so a false one cannot pass.
+  const amountEvidence = typeof opts.opening === 'string' ? JSON.parse(fs.readFileSync(opts.opening, 'utf8')) : undefined;
+  const verifyOpening = deps.verifyOpening ?? (await openCommitment());
   const ports = {
     l2Chain: {
       currentEpoch: async () => epoch,
@@ -97,6 +102,7 @@ export async function run(argv, env = process.env, deps = {}) {
           ...(isL1Funder ? (record.refundTxId ? { ownSpendTxId: record.refundTxId } : {}) : record.l1ClaimTxId ? { ownSpendTxId: record.l1ClaimTxId } : {}),
           ...(isL1Funder && record.l1FundingTxId ? { ownFundingTxId: record.l1FundingTxId } : {}),
           expectedMicroAmount: record.l1MicroAmount,
+          ...(amountEvidence === undefined ? {} : { amountEvidence }),
         }),
     },
     custody: isL1Funder ? fileCustody({ dir: env.SHADOWSWAP_CUSTODY_DIR, passphrase: env.SHADOWSWAP_SECRET_PASSPHRASE, network: record.network, account: record.l2Account }) : undefined,
@@ -106,6 +112,7 @@ export async function run(argv, env = process.env, deps = {}) {
     l2PublicKeyHex: record.ownL2PublicKey ?? '00'.repeat(32),
     l1FeePerGramRaw: String(opts['fee-per-gram'] ?? '5'),
     l1Execute: pc.executeL1Step,
+    ...(verifyOpening === undefined ? {} : { verifyOpening }),
   };
 
   try {
@@ -113,7 +120,11 @@ export async function run(argv, env = process.env, deps = {}) {
       const r = await pc.refreshSwap(record, ports);
       await save(r.record);
       const a = pc.assessSwap(r.record, r.position);
-      return { stage: r.record.stage, next: a.action, reason: a.reason, notes: r.notes, position: r.position };
+      return {
+        stage: r.record.stage, next: a.action, reason: a.reason, notes: r.notes, position: r.position,
+        amountProof: r.record.l1AmountProof ?? null,
+        openingVerifier: verifyOpening === undefined ? 'unavailable (install @chironbuilder/tari-l1-wasm)' : 'available',
+      };
     }
     if (opts.yes !== true) throw new Error(`Re-run with --yes to approve ${VERBS[verb]}. Your Minotari wallet signs it; nothing else does.`);
     const result = await pc.executeAction(record, VERBS[verb], ports);

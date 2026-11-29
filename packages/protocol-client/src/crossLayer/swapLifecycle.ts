@@ -130,6 +130,19 @@ export interface CrossLayerSwapRecord {
    * tip, so it may use this — only conservatively (see `conservativeL1TipEstimate`).
    */
   readonly l1TipObservation?: { readonly height: number; readonly atUnixMs: number };
+  /**
+   * How this client PROVED the L1 leg holds the agreed amount, and when. Written only by a
+   * chain observation that carried the evidence (`applyL1Observation`); never by an import, and
+   * dropped whenever an observation fails to re-prove it. `agreedMicro` is recorded with it so
+   * a proof for one amount can never be read as a proof for a larger one.
+   */
+  readonly l1AmountProof?: {
+    readonly basis: 'MINIMUM_VALUE_PROMISE' | 'COMMITMENT_OPENING';
+    readonly atLeastMicro: string;
+    readonly agreedMicro: string;
+    readonly outputHashHex: string;
+    readonly observedAtUnixMs: number;
+  };
   /** This client's own L2 public key (hex), from its account's owner rule — chain data. */
   readonly ownL2PublicKey?: string;
   /** The recorded CrossLayerHtlc template the L2 escrow must be an instance of. */

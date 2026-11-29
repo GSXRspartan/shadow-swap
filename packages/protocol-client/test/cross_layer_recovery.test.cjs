@@ -287,7 +287,13 @@ test('L2 observation: a refunded L2 escrow leaves the L1 funder its own refund',
 // L1 observations, confirmations and reorganisations
 // ---------------------------------------------------------------------------------------------
 
-const output = (confirmations, over = {}) => ({ kind: 'OUTPUT', outputHashHex: '11'.repeat(32), microAmount: '1000000', hashLockHex: HASH, confirmations, ...over });
+// The amount carries a covering minimum value promise, so these tests exercise confirmation
+// depth and reorganisation rather than the amount proof (which has its own suite in
+// cross_layer_execution.test.cjs). A promise is what the one-line upstream wallet patch sets.
+const output = (confirmations, over = {}) => ({
+  kind: 'OUTPUT', outputHashHex: '11'.repeat(32), microAmount: '1000000', hashLockHex: HASH, confirmations,
+  commitmentHex: 'cc'.repeat(32), minimumValuePromiseMicro: '1000000', ...over,
+});
 
 test('L1 observation: the trade advances only at the required confirmation depth', () => {
   const required = pc.requiredL1Confirmations('esmeralda@v049');
@@ -300,9 +306,15 @@ test('L1 observation: the trade advances only at the required confirmation depth
 
   const deep = pc.applyL1Observation(shallow.record, output(required), 11);
   assert.equal(deep.record.stage, 'L1_FUNDED');
-  // A duplicate read at the same depth is a no-op.
-  assert.strictEqual(pc.applyL1Observation(deep.record, output(required), 12).record, deep.record);
-  assert.strictEqual(pc.applyL1Observation(deep.record, output(required + 5), 12).record, deep.record);
+  // A duplicate read at the same depth changes nothing about the trade. The ONE thing it does
+  // refresh is when the amount was last proven, because a proof is evidence about a reading and
+  // `settlementExecutor` refuses a stale one at funding time.
+  const again = pc.applyL1Observation(deep.record, output(required), 12).record;
+  const withoutProof = ({ l1AmountProof, updatedAtUnixMs, ...rest }) => rest;
+  assert.deepEqual(withoutProof(again), withoutProof(deep.record));
+  assert.equal(again.l1AmountProof.observedAtUnixMs, 12, 'a fresh reading re-dates the proof');
+  assert.equal(again.l1AmountProof.basis, 'MINIMUM_VALUE_PROMISE');
+  assert.deepEqual(withoutProof(pc.applyL1Observation(deep.record, output(required + 5), 12).record), withoutProof(deep.record));
 });
 
 test('L1 observation: a reorganisation before L2 funding takes the trade back to waiting', () => {

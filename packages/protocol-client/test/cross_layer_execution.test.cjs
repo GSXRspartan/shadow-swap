@@ -22,8 +22,15 @@ const rnd = (n = 32) => crypto.randomBytes(n).toString('hex');
 const TEMPLATE = 'ab'.repeat(32);
 const RESOURCE = 'resource_' + 'dd'.repeat(32);
 
+/** A stand-in for `v·H + k·G`: binding and hiding enough to test the protocol's use of it. */
+const toyCommit = (maskHex, valueMicro) => sha(maskHex + Buffer.from(String(valueMicro)).toString('hex'));
+/** The injected verifier, standing in for Tari's own `openValue`. */
+const toyOpen = (maskHex, valueMicro, commitmentHex) => toyCommit(maskHex, valueMicro.toString()) === commitmentHex;
+
 class Chain {
   constructor() {
+    this.amountMode = 'PROMISE';
+    this.openingFor = undefined;
     this.epoch = 50;
     this.tip = 100000;
     this.escrows = new Map();
@@ -77,7 +84,18 @@ class Chain {
   send(sender, dest, amount) {
     const preimage = rnd();
     const outputHash = rnd();
-    this.l1.set(outputHash, { sender, dest, amount, hash: sha(preimage), refundHeight: this.tip + 720, minedAt: this.tip, present: true, spent: null });
+    // A Minotari amount is a Pedersen commitment. The simulator models the commitment with a
+    // toy binding hash (the REAL Ristretto arithmetic is exercised in tools/l1-companion against
+    // @chironbuilder/tari-l1-wasm); `mask` is what opens it.
+    const mask = rnd();
+    this.l1.set(outputHash, {
+      sender, dest, amount, hash: sha(preimage), refundHeight: this.tip + 720, minedAt: this.tip, present: true, spent: null,
+      mask, commitment: toyCommit(mask, amount),
+      // `amountMode` is how the funding wallet described the amount on chain:
+      //   PROMISE  the wallet set a minimum value promise (needs the one-line upstream patch);
+      //   NONE     today's stock wallet: nothing on chain says what the output holds.
+      amountMode: this.amountMode,
+    });
     return { is_success: true, transaction_id: this.id('l1tx-'), pre_image: preimage, output_hash: outputHash };
   }
   claimL1(by, outputHash, preimage) {
@@ -98,12 +116,21 @@ class Chain {
     const o = this.l1.get(outputHash);
     if (!o || !o.present) return { kind: 'ABSENT' };
     if (o.spent) return { kind: 'SPENT', outputHashHex: outputHash, by: o.spent.by, spendingTxId: o.spent.tx, confirmations: this.tip - o.spent.at + 1 };
-    return { kind: 'OUTPUT', outputHashHex: outputHash, microAmount: o.amount, hashLockHex: o.hash, confirmations: this.tip - o.minedAt + 1, scriptRefundHeight: o.refundHeight };
+    return {
+      kind: 'OUTPUT', outputHashHex: outputHash, microAmount: o.amount, hashLockHex: o.hash,
+      confirmations: this.tip - o.minedAt + 1, scriptRefundHeight: o.refundHeight,
+      commitmentHex: o.commitment,
+      ...(o.amountMode === 'PROMISE' ? { minimumValuePromiseMicro: o.amount } : {}),
+      ...(this.openingFor === undefined ? {} : { amountEvidence: this.openingFor(o) }),
+    };
   }
   mine(blocks, epochs = 0) { this.tip += blocks; this.epoch += epochs; }
 }
 
 /** One party: its own wallet (with approval requests), companion, custody and store. */
+let NOW = 1_000;
+const nowMs = () => NOW;
+
 function party(chain, name, opts = {}) {
   const key = rnd();
   const account = 'component_' + sha(name + key).slice(0, 64);
@@ -152,7 +179,7 @@ function party(chain, name, opts = {}) {
     l2Chain, l2Wallet: wallet, l1, store: { async save(r) { saved.push(pc.serializeSwap(r)); } },
     custody: opts.noCustody ? undefined : { async store(id, h, p) { custody.set(`${id}:${h}`, p); }, async load(id, h) { return custody.get(`${id}:${h}`); } },
     witnesses: new pc.RevealedWitnessCache({ getItem: (k) => cacheStore.get(k) ?? null, setItem: (k, v) => cacheStore.set(k, v) }, 'esmeralda'),
-    l2Account: account, l2PublicKeyHex: key, l1FeePerGramRaw: '5', now: () => 1_000, l1Execute: pc.executeL1Step,
+    l2Account: account, l2PublicKeyHex: key, l1FeePerGramRaw: '5', now: () => nowMs(), l1Execute: pc.executeL1Step, verifyOpening: toyOpen,
   };
   return self;
 }
@@ -567,4 +594,243 @@ test('a browser funds L2 against the companion\'s recorded tip only while it is 
   const fresh = await pc.executeAction(u, 'FUND_L2', { ...browser, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, 1_000) });
   assert.equal(fresh.executed, true, fresh.reason);
   assert.equal(chain.escrows.size, 1);
+});
+
+// ---------------------------------------------------------------------------------------------
+// L1 amount verification: a Minotari amount is a commitment, so it must be PROVEN
+// ---------------------------------------------------------------------------------------------
+
+const AGREED = '2000000';
+const verdict = (over = {}) => pc.verifyL1FundedAmount({ agreedMicro: AGREED, observed: {}, verifyOpening: toyOpen, ...over });
+
+test('amount: a consensus-enforced minimum value promise at or above the agreed amount proves the leg', () => {
+  const ok = verdict({ observed: { minimumValuePromiseMicro: AGREED } });
+  assert.equal(ok.verified, true);
+  assert.equal(ok.basis, 'MINIMUM_VALUE_PROMISE');
+  assert.match(ok.reason, /binds that promise to this exact commitment/);
+  assert.equal(verdict({ observed: { minimumValuePromiseMicro: '2000001' } }).verified, true, 'a larger promise still covers it');
+});
+
+test('amount: underfunding is refused, by promise and by opening alike', () => {
+  const short = verdict({ observed: { minimumValuePromiseMicro: '1999999' } });
+  assert.equal(short.verified, false);
+  assert.match(short.reason, /below the 2000000 agreed/);
+  assert.match(short.remedy, /Do not fund your side/);
+
+  const mask = 'aa'.repeat(32);
+  const commitmentHex = toyCommit(mask, '1999999');
+  const open = verdict({ observed: { commitmentHex }, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: '1999999', maskHex: mask } });
+  assert.equal(open.verified, false);
+  assert.match(open.reason, /holds 1999999 µXTM, below the 2000000 agreed/);
+});
+
+test('amount: a valid opening of the agreed amount proves the leg; a false amount cannot', () => {
+  const mask = 'bb'.repeat(32);
+  const commitmentHex = toyCommit(mask, AGREED);
+  const ok = verdict({ observed: { commitmentHex }, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: AGREED, maskHex: mask } });
+  assert.equal(ok.verified, true);
+  assert.equal(ok.basis, 'COMMITMENT_OPENING');
+
+  // The maker claims a larger amount than the commitment actually holds: the opening fails.
+  const lie = verdict({ observed: { commitmentHex }, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: '9000000', maskHex: mask } });
+  assert.equal(lie.verified, false);
+  assert.match(lie.reason, /do not open this output's commitment, so the claimed amount is false/);
+  // A different mask for the right value fails too.
+  assert.equal(verdict({ observed: { commitmentHex }, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: AGREED, maskHex: 'cc'.repeat(32) } }).verified, false);
+});
+
+test('amount: a substituted commitment is refused even when the opening is internally valid', () => {
+  const mask = 'dd'.repeat(32);
+  const theirs = toyCommit(mask, '9000000'); // a real, well-funded output — but a DIFFERENT one
+  const ours = toyCommit('ee'.repeat(32), AGREED);
+  const swapped = verdict({ observed: { commitmentHex: ours }, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex: theirs, valueMicro: '9000000', maskHex: mask } });
+  assert.equal(swapped.verified, false);
+  assert.match(swapped.reason, /not the .* this output carries on chain/);
+  // And with no chain-read commitment at all there is nothing to check an opening against.
+  assert.equal(verdict({ evidence: { kind: 'COMMITMENT_OPENING', commitmentHex: ours, valueMicro: AGREED, maskHex: 'ee'.repeat(32) } }).verified, false);
+});
+
+test('amount: malformed evidence, and a missing verifier, are refusals rather than guesses', () => {
+  const mask = 'ff'.repeat(32);
+  const commitmentHex = toyCommit(mask, AGREED);
+  const base = { observed: { commitmentHex } };
+  const bad = (over) => verdict({ ...base, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: AGREED, maskHex: mask, ...over } });
+  for (const over of [{ maskHex: 'zz'.repeat(32) }, { maskHex: 'ab' }, { maskHex: '' }, { valueMicro: '-1' }, { valueMicro: '1.5' }, { valueMicro: '1e6' }, { valueMicro: '' }, { kind: 'TRUST_ME' }]) {
+    assert.equal(bad(over).verified, false, JSON.stringify(over));
+  }
+  // No verifier available (a browser): an unchecked opening is just a claim.
+  const noVerifier = pc.verifyL1FundedAmount({ agreedMicro: AGREED, observed: base.observed, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: AGREED, maskHex: mask } });
+  assert.equal(noVerifier.verified, false);
+  assert.match(noVerifier.reason, /No commitment-opening verifier is available/);
+  // A verifier that throws is a refusal, not a crash.
+  assert.equal(pc.verifyL1FundedAmount({ agreedMicro: AGREED, observed: base.observed, evidence: { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: AGREED, maskHex: mask }, verifyOpening: () => { throw new Error('wasm not loaded'); } }).verified, false);
+  // Nothing offered at all — today's stock wallet — names the one-line upstream fix.
+  const none = verdict({});
+  assert.equal(none.verified, false);
+  assert.match(none.reason, /carries no minimum value promise/);
+  assert.match(none.remedy, /UPSTREAM_MINIMUM_VALUE_PROMISE_PATCH/);
+  assert.match(pc.UPSTREAM_MINIMUM_VALUE_PROMISE_PATCH, /with_minimum_value_promise\(amount\)/);
+});
+
+test('amount: with no proof the L2 leg is never funded, and the trade is held at submitted', async () => {
+  const chain = new Chain();
+  chain.amountMode = 'NONE'; // today's stock wallet: nothing on chain says what the output holds
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDING_SUBMITTED', 'an unproven amount never reaches L1_FUNDED');
+  assert.equal(u.l1AmountProof, undefined);
+  const r = await pc.executeAction(u, 'FUND_L2', user.ports);
+  assert.equal(r.executed, false);
+  assert.equal(chain.escrows.size, 0, 'nothing was committed against an unproven leg');
+
+  // The funder's own side is unaffected: it knows its own amount and can still recover.
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'L1_FUNDED');
+  chain.mine(720, 20);
+  m = await step(maker, m, 'REFUND_L1');
+  assert.equal((await refresh(maker, m)).stage, 'L1_REFUNDED');
+});
+
+test('amount: an opening supplied by the maker is accepted only because it is checked', async () => {
+  const chain = new Chain();
+  chain.amountMode = 'NONE';
+  chain.openingFor = (o) => ({ kind: 'COMMITMENT_OPENING', commitmentHex: o.commitment, valueMicro: o.amount, maskHex: o.mask });
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDED');
+  assert.equal(u.l1AmountProof.basis, 'COMMITMENT_OPENING');
+  assert.equal(u.l1AmountProof.agreedMicro, u.l1MicroAmount);
+
+  // The same maker lying about the value is caught, and the trade falls back to unproven.
+  chain.openingFor = (o) => ({ kind: 'COMMITMENT_OPENING', commitmentHex: o.commitment, valueMicro: '9000000', maskHex: o.mask });
+  const lied = await pc.applyL1Observation(u, chain.observe(u.l1OutputHashHex), 2_000, toyOpen);
+  assert.equal(lied.record.stage, 'L1_FUNDING_SUBMITTED');
+  assert.equal(lied.record.l1AmountProof, undefined, 'a stale proof is dropped, never carried forward');
+  assert.match(lied.note, /claimed amount is false/);
+});
+
+test('amount: a proof for the wrong output, the wrong figure, or a stale reading cannot fund L2', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDED');
+  const { l1: _l1, l1Execute: _x, ...browser } = user.ports;
+  const browserPorts = { ...browser, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, nowMs()) };
+
+  const forged = [
+    ['a different output', { ...u, l1AmountProof: { ...u.l1AmountProof, outputHashHex: 'ab'.repeat(32) } }],
+    ['a smaller agreed figure', { ...u, l1AmountProof: { ...u.l1AmountProof, agreedMicro: '1', atLeastMicro: '1' } }],
+  ];
+  for (const [what, record] of forged) {
+    const r = await pc.executeAction(record, 'FUND_L2', browserPorts);
+    assert.equal(r.executed, false, what);
+    assert.equal(chain.escrows.size, 0, what);
+  }
+  // Fresh, matching and recent: this one proceeds.
+  assert.equal((await pc.executeAction(u, 'FUND_L2', browserPorts)).executed, true);
+
+  // The same record half an hour later is stale: an output can be spent or reorganised away.
+  const chain2 = new Chain();
+  const user2 = party(chain2, 'user');
+  const maker2 = party(chain2, 'maker');
+  let { user: u2, maker: m2 } = records('L2_TO_L1', user2, maker2);
+  m2 = await step(maker2, m2, 'FUND_L1');
+  u2 = shareL1Terms(m2, u2);
+  chain2.mine(10);
+  u2 = await refresh(user2, u2);
+  const { l1: _a, l1Execute: _b, ...browser2 } = user2.ports;
+  NOW = 1_000 + pc.L1_EVIDENCE_MAX_AGE_MS + 1;
+  try {
+    const stale = await pc.executeAction(u2, 'FUND_L2', { ...browser2, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, nowMs()) });
+    assert.equal(stale.executed, false);
+    assert.equal(chain2.escrows.size, 0);
+  } finally {
+    NOW = 1_000;
+  }
+});
+
+test('an imported companion record may report L1 and nothing else', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  chain.mine(10);
+  // What the companion would hand back: the same trade, with the L1 side observed.
+  const fromCompanion = await refresh(user, shareL1Terms(m, u));
+  assert.equal(fromCompanion.stage, 'L1_FUNDED');
+
+  // A file cannot START a trade, however well-formed it looks.
+  assert.equal(pc.mergeCompanionRecord(undefined, fromCompanion).ok, false);
+  assert.match(pc.mergeCompanionRecord(undefined, fromCompanion).reason, /cannot start a trade/);
+
+  // The browser's own QUOTED record carries the invitation's terms (the deadlines and both
+  // amounts); only the L1 OBSERVATIONS are missing, because a browser cannot read Minotari.
+  const quoted = { ...u, l2ExpiresAtEpoch: m.l2ExpiresAtEpoch, l1RefundHeight: m.l1RefundHeight };
+  const merged = pc.mergeCompanionRecord(quoted, fromCompanion);
+  assert.equal(merged.ok, true, merged.reason);
+  assert.equal(merged.record.stage, 'L1_FUNDED');
+  assert.equal(merged.record.l1OutputHashHex, fromCompanion.l1OutputHashHex);
+  assert.equal(merged.record.l1AmountProof.atLeastMicro, u.l1MicroAmount);
+
+  // The hash lock lives in the L1 output's own script, so a companion reading may supply one the
+  // browser does not have yet — but never replace one it does.
+  assert.equal(merged.record.hashLockHex, fromCompanion.hashLockHex);
+  const bound = pc.mergeCompanionRecord({ ...quoted, hashLockHex: 'ab'.repeat(32) }, fromCompanion);
+  assert.equal(bound.ok, false);
+  assert.match(bound.reason, /disagrees with this trade about hashLockHex/);
+
+  // Every tampered term is refused outright, and nothing is partially applied.
+  for (const [field, value] of [
+    ['l1MicroAmount', '1'],
+    ['l2RawAmount', '999999999'],
+    ['counterpartyL2PublicKey', 'cd'.repeat(32)],
+    ['l2ExpiresAtEpoch', 9999],
+    ['network', 'esmeralda@v048'],
+    ['swapId', 'someone-elses-trade'],
+    ['direction', 'L1_TO_L2'],
+    ['role', 'MAKER'],
+  ]) {
+    const bad = pc.mergeCompanionRecord(quoted, { ...fromCompanion, [field]: value });
+    assert.equal(bad.ok, false, field);
+    assert.match(bad.reason, /disagrees with this trade/);
+  }
+
+  // A proof for a different output, a different figure, or a short amount is refused.
+  for (const over of [
+    { outputHashHex: 'ef'.repeat(32) },
+    { agreedMicro: '1' },
+    { atLeastMicro: '1' },
+    { basis: 'TRUST_ME' },
+  ]) {
+    const bad = pc.mergeCompanionRecord(quoted, { ...fromCompanion, l1AmountProof: { ...fromCompanion.l1AmountProof, ...over } });
+    assert.equal(bad.ok, false, JSON.stringify(over));
+    assert.match(bad.reason, /not about this trade/);
+  }
+  // A file naming a different L1 output than the trade is already bound to is refused.
+  assert.equal(pc.mergeCompanionRecord(merged.record, { ...fromCompanion, l1OutputHashHex: 'ab'.repeat(32), l1AmountProof: undefined }).ok, false);
+
+  // A claimed settlement with no evidence of this client's own L1 claim is never adopted.
+  const faked = pc.mergeCompanionRecord(merged.record, { ...fromCompanion, stage: 'SETTLED', l1ClaimTxId: undefined, settlementEvidence: undefined });
+  assert.notEqual(faked.ok === true ? faked.record.stage : 'refused', 'SETTLED', 'a file cannot declare a trade settled');
+
+  // And the merged record still cannot fund L2 on an L2 claim the file asserted.
+  const lying = { ...fromCompanion, stage: 'SETTLED', l2ClaimTxId: 'not-mine', settlementEvidence: { kind: 'L2_ESCROW_CLAIMED', transactionId: 'not-mine' } };
+  const l2Claim = pc.mergeCompanionRecord(merged.record, lying);
+  assert.equal(l2Claim.ok === true ? l2Claim.record.settlementEvidence : undefined, undefined, 'an L2 settlement claim is never taken from a file');
 });

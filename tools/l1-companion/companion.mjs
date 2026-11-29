@@ -19,9 +19,11 @@
 // claim (or refund) transaction is mined, that is the spend; otherwise the spend was the other
 // branch. `observeOutput` therefore takes the caller's role and own transaction ids.
 //
-// The HTLC output's amount is a Pedersen commitment. A base node cannot reveal it, so the
-// counterparty's amount is reported as UNVERIFIED unless the output carries a minimum value
-// promise covering it, and the protocol refuses to fund L2 against an unverified amount.
+// The HTLC output's amount is a Pedersen commitment, so the counterparty's amount is never
+// read off the chain. This module reports the two things that CAN prove it — the output's
+// `minimum_value_promise` and its `commitment` — and `openCommitment` below performs Tari's own
+// Pedersen check on any opening offered for that commitment. `verifyL1FundedAmount` in
+// protocol-client decides; anything short of a proof leaves the leg unfunded.
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -157,17 +159,12 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
       if (output === undefined) return { kind: 'ABSENT' };
       const script = decodeHtlcScript(output.script);
       const promise = BigInt(output.minimum_value_promise ?? 0);
-      const expected = party.expectedMicroAmount === undefined ? undefined : BigInt(party.expectedMicroAmount);
-      // The funder knows its own amount from its own transaction; a counterparty can rely only on
-      // a minimum value promise that covers the agreed amount.
+      const commitmentHex = hex(output.commitment);
+      // The funder knows its own amount from its own transaction and needs no proof of it.
       let microAmount = promise.toString();
-      let amountUnverified = expected !== undefined && promise < expected;
       if (party.role === 'FUNDER' && party.ownFundingTxId !== undefined) {
         const tx = await companion.ownTransaction(party.ownFundingTxId);
-        if (tx?.amount !== undefined) {
-          microAmount = String(tx.amount);
-          amountUnverified = false;
-        }
+        if (tx?.amount !== undefined) microAmount = String(tx.amount);
       }
       return {
         kind: 'OUTPUT',
@@ -176,7 +173,9 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
         hashLockHex: script.hashHex,
         confirmations: tip - minedAt + 1,
         scriptRefundHeight: Number(script.refundHeight),
-        ...(amountUnverified ? { amountUnverified: true } : {}),
+        ...(commitmentHex === '' ? {} : { commitmentHex }),
+        minimumValuePromiseMicro: promise.toString(),
+        ...(party.amountEvidence === undefined ? {} : { amountEvidence: party.amountEvidence }),
       };
     },
     close() {
@@ -185,4 +184,25 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
     },
   };
   return companion;
+}
+
+/**
+ * Tari's own Pedersen check: `openValue(mask, value, commitment)` from
+ * `@chironbuilder/tari-l1-wasm` (BSD-3-Clause, built from the monorepo's `base_layer/tari_l1_wasm`),
+ * so the generators are upstream's and not a reimplementation. Optional: without it, an opening
+ * cannot be checked and `verifyL1FundedAmount` refuses it rather than assuming.
+ */
+export async function openCommitment() {
+  try {
+    const wasm = await import('@chironbuilder/tari-l1-wasm');
+    return (maskHex, valueMicro, commitmentHex) => {
+      try {
+        return wasm.openValue(maskHex, BigInt(valueMicro), commitmentHex) === true;
+      } catch {
+        return false;
+      }
+    };
+  } catch {
+    return undefined;
+  }
 }

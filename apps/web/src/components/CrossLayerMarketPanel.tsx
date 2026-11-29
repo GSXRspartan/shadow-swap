@@ -28,6 +28,7 @@ import {
   companionCommandFor,
   conservativeL1TipEstimate,
   executeAction,
+  mergeCompanionRecord,
   refreshSwap,
   capabilityGaps,
   decodeCrossLayerEscrow,
@@ -344,6 +345,8 @@ export function CrossLayerMarketPanel() {
     URL.revokeObjectURL(url);
   }, [record]);
 
+  // An import MERGES the companion's L1 observations onto the trade this app already has. It can
+  // never start a trade, change its terms, or move the L2 side (see `mergeCompanionRecord`).
   const importRecord = useCallback((text: string) => {
     const account = wallet.account;
     if (account === undefined) return;
@@ -352,9 +355,14 @@ export function CrossLayerMarketPanel() {
       setExecNotes(['That file is not a record of a trade by this account on this network; nothing was imported.']);
       return;
     }
-    persist(restored);
-    setExecNotes([`Imported the companion's record (stage ${restored.stage}). Refresh from chain to verify it.`]);
-  }, [wallet.account, config.network, persist]);
+    const merge = mergeCompanionRecord(record, restored);
+    if (!merge.ok) {
+      setExecNotes([merge.reason]);
+      return;
+    }
+    persist(merge.record);
+    setExecNotes([`Imported from the companion: ${merge.adopted.join('; ')}.`]);
+  }, [wallet.account, config.network, persist, record]);
 
   return (
     <div className="page-stack">
@@ -512,6 +520,15 @@ export function CrossLayerMarketPanel() {
               />
             )}
             <DataRow label="Current L2 epoch" value={position.l2CurrentEpoch === undefined ? 'not read — connect to a verified indexer' : String(position.l2CurrentEpoch)} tone={position.l2CurrentEpoch === undefined ? 'warn' : undefined} />
+            <DataRow
+              label="L1 amount proof"
+              value={
+                record.l1AmountProof === undefined
+                  ? 'none \u2014 an L1 amount is a commitment, and this browser cannot read Minotari. Run the companion\u2019s status and import the record it writes.'
+                  : `${record.l1AmountProof.basis === 'MINIMUM_VALUE_PROMISE' ? 'minimum value promise' : 'commitment opening'}: at least ${record.l1AmountProof.atLeastMicro} \u00b5XTM against ${record.l1AmountProof.agreedMicro} agreed`
+              }
+              tone={record.l1AmountProof === undefined ? 'warn' : undefined}
+            />
             <DataRow
               label="Current L1 height"
               value={

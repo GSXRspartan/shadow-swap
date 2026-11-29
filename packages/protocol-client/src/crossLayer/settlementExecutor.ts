@@ -99,6 +99,12 @@ export interface ExecutorPorts {
   readonly l2Account: string;
   readonly l2PublicKeyHex: string;
   readonly l1FeePerGramRaw: string;
+  /**
+   * Tari's own Pedersen check (`@chironbuilder/tari-l1-wasm`'s `openValue`), where the caller
+   * has it. Without it a commitment opening cannot be checked and is refused, which is why a
+   * browser — which has no such verifier — cannot prove an L1 amount by itself.
+   */
+  readonly verifyOpening?: import('./l1AmountVerification.js').OpeningVerifier;
   readonly now?: () => number;
   /**
    * Where there is no L1 port (a browser), an upward-biased L1 tip estimate derived from the
@@ -167,7 +173,7 @@ export async function refreshSwap(input: CrossLayerSwapRecord, ports: ExecutorPo
   if (record.l1OutputHashHex !== undefined && ports.l1 !== undefined) {
     const obs = await attempt(() => ports.l1!.observeOutput(record.l1OutputHashHex!));
     if (obs.ok) {
-      const applied = applyL1Observation(record, obs.value, now());
+      const applied = applyL1Observation(record, obs.value, now(), ports.verifyOpening);
       record = applied.record;
       if (applied.note !== '') notes.push(applied.note);
       // L1 settlement for the party that receives XTM.
@@ -335,6 +341,25 @@ async function buildL2Call(record: CrossLayerSwapRecord, action: 'FUND_L2' | 'CL
   if (action === 'FUND_L2') {
     if (record.l2TemplateAddress === undefined) throw new Error('No recorded CrossLayerHtlc template for this network; there is nothing trusted to fund.');
     if (record.l1OutputHashHex === undefined) throw new Error('The L1 output is not known; the L2 escrow must be bound to it.');
+    // The amount must be PROVEN, by this client, recently, for this output and this figure.
+    // Everything else — a maker's quote, a transaction id, a stage in an imported file — is a
+    // claim, and this is the irreversible step that a false claim would steal from.
+    const proof = record.l1AmountProof;
+    if (proof === undefined) {
+      throw new Error(
+        'The L1 leg\'s amount has not been proven to this client. A Minotari amount is a commitment, so it must come from a minimum value promise or a verified commitment opening: run the L1 companion\'s `status` against this trade and import the record it writes.',
+      );
+    }
+    if (proof.outputHashHex.toLowerCase() !== record.l1OutputHashHex.toLowerCase()) {
+      throw new Error('The recorded amount proof is for a different L1 output than this trade\'s. Re-read the output before committing anything.');
+    }
+    if (proof.agreedMicro !== record.l1MicroAmount || BigInt(proof.atLeastMicro) < BigInt(record.l1MicroAmount)) {
+      throw new Error(`The recorded proof establishes ${proof.atLeastMicro} µXTM against an agreed ${record.l1MicroAmount}. It does not cover this trade.`);
+    }
+    const proofAge = (ports.now ?? Date.now)() - proof.observedAtUnixMs;
+    if (!Number.isFinite(proofAge) || proofAge < 0 || proofAge > L1_EVIDENCE_MAX_AGE_MS) {
+      throw new Error(`The amount proof was taken ${Math.round(proofAge / 60000)} minutes ago. Re-read the L1 output with the companion: an output can be spent or reorganised away between a reading and a commitment.`);
+    }
     const tip = fresh.position.l1TipHeight;
     if (tip === undefined) throw new Error('The L1 tip could not be read, so the deadlines cannot be re-checked before you commit. Connect the L1 companion.');
     const window = fundingWindowCheck(record, { l2CurrentEpoch: epoch, l1TipHeight: tip });
@@ -411,6 +436,13 @@ export type { SwapAction };
 
 /** How old a companion tip read may be before a browser stops relying on it. */
 export const L1_TIP_OBSERVATION_MAX_AGE_MS = 30 * 60 * 1000;
+
+/**
+ * How old an L1 amount proof may be when the L2 leg is committed against it. The same bound as
+ * a tip reading, and for the same reason: an output can be spent, replaced or reorganised away
+ * between a reading and a commitment, and only a recent reading says anything about now.
+ */
+export const L1_EVIDENCE_MAX_AGE_MS = L1_TIP_OBSERVATION_MAX_AGE_MS;
 
 /**
  * An L1 tip estimate for a client with no L1 reader, biased UPWARD: the companion's last read,

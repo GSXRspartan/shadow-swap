@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import grpc from '@grpc/grpc-js';
-import { createCompanion, loadServices, pc, requireLoopback } from '../companion.mjs';
+import { createCompanion, loadServices, openCommitment, pc, requireLoopback } from '../companion.mjs';
 import { run } from '../cli.mjs';
 
 const sha = (hex) => crypto.createHash('sha256').update(Buffer.from(hex, 'hex')).digest('hex');
@@ -31,7 +31,7 @@ async function startServer(chain) {
       const preimage = crypto.randomBytes(32).toString('hex');
       const outputHash = crypto.randomBytes(32).toString('hex');
       const id = txId();
-      chain.outputs.set(outputHash, { hash: sha(preimage), amount: r.amount, refundHeight: chain.tip + 720, minedAt: chain.tip, spent: null });
+      chain.outputs.set(outputHash, { hash: sha(preimage), amount: r.amount, refundHeight: chain.tip + 720, minedAt: chain.tip, spent: null, commitment: crypto.randomBytes(32).toString('hex') });
       chain.txs.set(id, { amount: r.amount, status: 'TRANSACTION_STATUS_MINED_CONFIRMED', mined: chain.tip });
       cb(null, { transaction_id: id, pre_image: preimage, output_hash: outputHash, is_success: true, failure_message: '' });
     },
@@ -71,7 +71,7 @@ async function startServer(chain) {
       const o = chain.outputs.get(h);
       if (o && !o.spent && !o.gone) {
         const script = pc.serializeShaHtlcScript({ hashHex: o.hash, claimPubKeyHex: '22'.repeat(32), refundPubKeyHex: '33'.repeat(32), refundHeight: String(o.refundHeight) });
-        call.write({ output: { hash: Buffer.from(h, 'hex'), script: Buffer.from(script), minimum_value_promise: String(o.promise ?? 0) } });
+        call.write({ output: { hash: Buffer.from(h, 'hex'), script: Buffer.from(script), minimum_value_promise: String(o.promise ?? 0), commitment: Buffer.from(o.commitment ?? '', 'hex') } });
       }
       call.end();
     },
@@ -103,9 +103,12 @@ test('wire mapping: exact fields reach the wallet, and responses parse through t
     assert.equal(out.hashLockHex, sha(sent.preImageHex));
     assert.equal(out.scriptRefundHeight, 100720);
     assert.equal(out.confirmations, 1);
-    assert.equal(out.amountUnverified, true, 'a counterparty cannot see a committed amount without a covering promise');
+    // A stock wallet sets no minimum value promise, so nothing on chain states the amount.
+    assert.equal(out.minimumValuePromiseMicro, '0');
+    assert.equal(pc.verifyL1FundedAmount({ agreedMicro: '2000000', observed: out }).verified, false);
     chain.outputs.get(sent.outputHashHex).promise = '2000000';
-    assert.equal((await c.observeOutput(sent.outputHashHex, { role: 'CLAIMANT', expectedMicroAmount: '2000000' })).amountUnverified, undefined);
+    const promised = await c.observeOutput(sent.outputHashHex, { role: 'CLAIMANT', expectedMicroAmount: '2000000' });
+    assert.equal(pc.verifyL1FundedAmount({ agreedMicro: '2000000', observed: promised }).basis, 'MINIMUM_VALUE_PROMISE');
     const own = await c.observeOutput(sent.outputHashHex, { role: 'FUNDER', ownFundingTxId: sent.transactionId });
     assert.equal(own.microAmount, '2000000', 'the funder reads its own amount from its own transaction');
 
@@ -226,4 +229,42 @@ test('CLI: the L1 claimant recovers the secret from exported escrow STATE, claim
     maker.close();
     server.forceShutdown();
   }
+});
+
+test('amount proof: Tari\'s own Pedersen check accepts the real opening and rejects every forgery', async () => {
+  const verify = await openCommitment();
+  assert.ok(verify !== undefined, '@chironbuilder/tari-l1-wasm must be installed for the opening path');
+  const wasm = await import('@chironbuilder/tari-l1-wasm');
+  // A canonical Ristretto scalar as the blinding factor, and the commitment Tari would build.
+  const mask = '0a'.repeat(32);
+  const commitmentHex = wasm.commitValue(mask, 2000000n);
+  const observed = { commitmentHex, minimumValuePromiseMicro: '0' };
+  const opening = { kind: 'COMMITMENT_OPENING', commitmentHex, valueMicro: '2000000', maskHex: mask };
+
+  const ok = pc.verifyL1FundedAmount({ agreedMicro: '2000000', observed, evidence: opening, verifyOpening: verify });
+  assert.equal(ok.verified, true);
+  assert.equal(ok.basis, 'COMMITMENT_OPENING');
+  assert.equal(ok.atLeastMicro, '2000000');
+
+  const refuse = (over, why) => {
+    const v = pc.verifyL1FundedAmount({ agreedMicro: '2000000', observed, evidence: { ...opening, ...over }, verifyOpening: verify });
+    assert.equal(v.verified, false, why);
+    return v;
+  };
+  refuse({ valueMicro: '9000000' }, 'a larger value than the commitment holds');
+  refuse({ valueMicro: '1999999' }, 'a value below the agreed amount');
+  refuse({ maskHex: '0b'.repeat(32) }, 'a different blinding factor');
+  refuse({ maskHex: 'ff'.repeat(32) }, 'a non-canonical scalar the library rejects outright');
+  refuse({ commitmentHex: wasm.commitValue('0b'.repeat(32), 9000000n) }, 'an opening of a different, well-funded output');
+  refuse({ maskHex: 'zz'.repeat(32) }, 'malformed hex');
+  // Underfunding, proven: the commitment really does hold less than was agreed.
+  const underfunded = wasm.commitValue(mask, 1999999n);
+  const short = pc.verifyL1FundedAmount({
+    agreedMicro: '2000000',
+    observed: { commitmentHex: underfunded, minimumValuePromiseMicro: '0' },
+    evidence: { kind: 'COMMITMENT_OPENING', commitmentHex: underfunded, valueMicro: '1999999', maskHex: mask },
+    verifyOpening: verify,
+  });
+  assert.equal(short.verified, false);
+  assert.match(short.reason, /holds 1999999 µXTM, below the 2000000 agreed/);
 });

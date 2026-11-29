@@ -33,6 +33,7 @@
 import { CHAIN_TIMING, checkProposedTimeouts, deriveTimeouts, l1BlockSeconds, l1RefundWindowSeconds, l2EpochSeconds, CLAIM_MARGIN_FRACTION } from './atomicSwap.js';
 import { MAX_SYNC_GAP_BLOCKS } from './l1Companion.js';
 import type { CrossLayerEscrowState } from './escrowSubstate.js';
+import { verifyL1FundedAmount, type L1AmountEvidence, type OpeningVerifier } from './l1AmountVerification.js';
 import type { QuoteResult } from './quoteEngine.js';
 import {
   confirmL1Funding,
@@ -122,6 +123,14 @@ function progressOf(record: CrossLayerSwapRecord): number | undefined {
 /** True once an L1 output for this trade has been seen on chain at any depth. */
 function l1Seen(record: CrossLayerSwapRecord): boolean {
   return record.l1OutputHashHex !== undefined;
+}
+
+/** Drops a stale amount proof: a proof is about one observation, not a permanent property. */
+function stripAmountProof(record: CrossLayerSwapRecord): CrossLayerSwapRecord {
+  if (record.l1AmountProof === undefined) return record;
+  const { l1AmountProof: _drop, ...rest } = record;
+  void _drop;
+  return rest as CrossLayerSwapRecord;
 }
 
 function withWarning(record: CrossLayerSwapRecord, warning: string, now: number): CrossLayerSwapRecord {
@@ -252,11 +261,14 @@ export type L1Observation =
       readonly hashLockHex: string;
       readonly confirmations: number;
       /**
-       * True when the reader could not verify the output's amount (an L1 amount is a commitment;
-       * a counterparty sees it only through a covering minimum value promise). An unverified
-       * amount never lets the L2 funder proceed.
+       * `TransactionOutput.commitment`, as the base node served it. An L1 amount is a
+       * commitment, so this — not any stated figure — is what an opening is checked against.
        */
-      readonly amountUnverified?: boolean;
+      readonly commitmentHex?: string;
+      /** `TransactionOutput.minimum_value_promise`, as the base node served it. */
+      readonly minimumValuePromiseMicro?: string;
+      /** An opening offered for the commitment. Checked, never believed. */
+      readonly amountEvidence?: L1AmountEvidence;
       /**
        * The refund height the output's script ACTUALLY carries. The wallet locks it at its own
        * last scanned height + 720, so a wallet behind the tip produces an earlier refund than
@@ -281,6 +293,8 @@ export function applyL1Observation(
   record: CrossLayerSwapRecord,
   observation: L1Observation,
   now = Date.now(),
+  /** Tari's own Pedersen check, where the caller has it (the L1 companion). */
+  verifyOpening?: OpeningVerifier,
 ): ObservationResult {
   if (FINISHED.includes(record.stage) && record.stage !== 'L2_REFUNDED') return unchanged(record);
   const required = requiredL1Confirmations(record.network);
@@ -333,20 +347,41 @@ export function applyL1Observation(
         : next;
     const { scriptRefundHeight: _h, ...rest } = observation;
     void _h;
-    const after = applyL1Observation(corrected, rest, now);
+    const after = applyL1Observation(corrected, rest, now, verifyOpening);
     const note = `The L1 output's own refund height is ${h}.`;
     return after.outcome === 'UNCHANGED' ? { record: corrected, outcome: 'UPDATED', note } : { ...after, note: `${note} ${after.note}` };
   }
-  if (observation.amountUnverified === true && !isL1Funder(record) && (record.stage === 'QUOTED' || record.stage === 'L1_FUNDING_SUBMITTED' || record.stage === 'UNKNOWN' || record.stage === 'L1_FUNDED')) {
-    const held: CrossLayerSwapRecord =
-      record.stage === 'L1_FUNDING_SUBMITTED' && record.l1OutputHashHex === observation.outputHashHex
-        ? record
-        : { ...record, stage: 'L1_FUNDING_SUBMITTED', l1OutputHashHex: observation.outputHashHex, updatedAtUnixMs: now };
-    return {
-      record: held,
-      outcome: held === record ? 'UNCHANGED' : 'UPDATED',
-      note: 'The L1 output exists, but its amount cannot be verified from the chain (it is a commitment, and no minimum value promise covers the agreed amount). Do not fund the L2 leg against it.',
-    };
+  // The taker's side must PROVE the amount before its own leg is committed. The funder knows
+  // its own amount from its own transaction and is not asked to prove it to itself.
+  if (!isL1Funder(record)) {
+    const verdict = verifyL1FundedAmount({
+      agreedMicro: record.l1MicroAmount,
+      observed: {
+        ...(observation.commitmentHex === undefined ? {} : { commitmentHex: observation.commitmentHex }),
+        ...(observation.minimumValuePromiseMicro === undefined ? {} : { minimumValuePromiseMicro: observation.minimumValuePromiseMicro }),
+      },
+      evidence: observation.amountEvidence,
+      verifyOpening,
+    });
+    if (!verdict.verified) {
+      const held: CrossLayerSwapRecord =
+        record.stage === 'L1_FUNDING_SUBMITTED' && record.l1OutputHashHex === observation.outputHashHex && record.l1AmountProof === undefined
+          ? record
+          : { ...stripAmountProof(record), stage: 'L1_FUNDING_SUBMITTED', l1OutputHashHex: observation.outputHashHex, updatedAtUnixMs: now };
+      return {
+        record: held,
+        outcome: held === record ? 'UNCHANGED' : 'UPDATED',
+        note: `The L1 output exists, but its amount is not proven. ${verdict.reason} ${verdict.remedy}`,
+      };
+    }
+    const proof = {
+      basis: verdict.basis,
+      atLeastMicro: verdict.atLeastMicro,
+      agreedMicro: record.l1MicroAmount,
+      outputHashHex: observation.outputHashHex.toLowerCase(),
+      observedAtUnixMs: now,
+    } as const;
+    record = { ...record, l1AmountProof: proof, updatedAtUnixMs: now };
   }
   if (record.stage === 'QUOTED' || record.stage === 'L1_FUNDING_SUBMITTED' || record.stage === 'UNKNOWN') {
     const next = confirmL1Funding(record, observation, required, now);
