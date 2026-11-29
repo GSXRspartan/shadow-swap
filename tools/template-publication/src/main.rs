@@ -39,6 +39,13 @@ fn main() {
         .run(input, &out)
         .expect("wasm-opt");
     let published = std::fs::read(&out).expect("read optimized");
+    // `--out <path>` keeps the exact bytes walletd would publish, so another cohort's engine can
+    // be asked whether IT would admit them (tools/template-compat-057).
+    if let Some(i) = args.iter().position(|a| a == "--out") {
+        let dest = args.get(i + 1).expect("--out needs a path");
+        std::fs::write(dest, &published).expect("write optimized");
+        println!("published_written_to: {dest}");
+    }
     println!("input_sha256: {}", hex(&Sha256::digest(&original)));
     println!("input_bytes: {}", original.len());
     println!("published_sha256: {}", hex(&Sha256::digest(&published)));

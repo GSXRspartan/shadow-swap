@@ -132,8 +132,17 @@ mod cross_layer_htlc {
                 revealed_preimage: None,
             })
             .with_owner_rule(OwnerRule::None)
-            // A code replacement could alter claim/refund timing or key checks.
-            .with_upgrade_rule(UpdateRule::Locked)
+            // NO UPGRADE RULE IS SET, AND THE CODE IS STILL IMMUTABLE. A code replacement could
+            // alter claim/refund timing or the key checks, so `UpdateRule::Locked` is required —
+            // and it is what both supported cohorts give without being asked:
+            //   v0.50.1 (0b3f364d) `template_lib/src/component/instance.rs`: ComponentBuilder's
+            //           `upgrade_rule` field is initialised to `UpdateRule::Locked`, and
+            //           `with_upgrade_rule` only restates it.
+            //   v0.57.0           the builder method is gone and `create()` passes
+            //           `UpdateRule::Locked` itself; `rules_updater` also defaults to
+            //           `RulesUpdater::Locked`, so the access rules cannot be replaced either.
+            // Stating it explicitly would make this source build on exactly one of the two, which
+            // is why it is left to the default: one source, one behaviour, both engines.
             .with_access_rules(access_rules)
             .create()
         }
