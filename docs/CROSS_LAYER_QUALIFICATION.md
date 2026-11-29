@@ -159,6 +159,16 @@ companion's `status` and import the record).
 
 ## 2b. Round 4 re-review: what is a guarantee and what is only a margin (2026-11-29)
 
+> **Superseded in part by `docs/CROSS_LAYER_ATOMICITY_REVIEW.md` (round 5).** That review answers
+> the question this section left open — whether the disclosing-but-failing claim can be *caused* by
+> a counterparty — against upstream source. Two corrections carry back here: the secret is public
+> at **submission**, not at commitment (Ootle gossips every transaction network-wide before
+> executing it), and the "lock-conflict griefing (unverified offline)" row below is now
+> characterised: a third party can contend for the escrow's lock with a cheap authorised
+> transaction, which **defers** the claim where the wallet declares inputs unversioned (it does)
+> and would **abort** it where a wallet declared them versioned. Read that review before relying
+> on anything in this section.
+
 ### The scenario, answered directly
 
 > An L2 claim exposes a valid preimage but fails to commit. Can the counterparty then claim the L1
@@ -242,20 +252,20 @@ be watching.
 |---|---|---|
 | L2 escrow fund / claim / refund, through the user's own wallet | **Ready for supervised live testnet execution** | Publish the template (§5 step 4), then run 10a–10f of the operator runbook |
 | L1 HTLC fund / claim / refund, through the local companion | **Ready for supervised live testnet execution** | A console wallet with gRPC and a funded testnet balance |
-| TARI → XTM, end to end incl. both refunds | **Ready for supervised live testnet execution** | The L1 funder runs the patched wallet (`tools/minotari-mvp-patch`, built and tested here); without it Shadow Swap refuses to fund L2 — by design. Then `docs/FIRST_LIVE_SWAP.md` |
-| XTM → TARI, end to end incl. both refunds | **Ready for supervised live testnet execution** | As above |
+| TARI → XTM, end to end incl. both refunds | **Ready for supervised live testnet execution at MINIMAL value only** | The known residual loss is not cryptographically prevented (`CROSS_LAYER_ATOMICITY_REVIEW.md`). Before meaningful value: pin the unversioned-input property in wallet conformance, and measure lock contention on Esmeralda (that review §8) |
+| XTM → TARI, end to end incl. both refunds | **Ready for supervised live testnet execution at MINIMAL value only** | As above |
 | L1 amount verification by minimum value promise | **Implemented + synthetically qualified**; the wallet side is **patched and tested upstream-style** (3/3 HTLC tests at `v6.3.0-pre.6`; the control fails on stock) | Observed live (`FIRST_LIVE_SWAP.md` step 13, checklist in the patch README) |
 | L1 amount verification by commitment opening | **Implemented + synthetically qualified** (real Ristretto arithmetic) | A wallet that can export `(value, mask)`; no stock gRPC does |
 | Interrupted-swap recovery, duplicate submission, reload | **Implemented + synthetically qualified** | Runbook 10e/10f |
 | Settlement evidence tied to this trade's own claim | **Implemented + synthetically qualified** | Observed live |
-| CrossLayerHtlc contract behaviour (h01–h12) | **Synthetically qualified on BOTH v0.50.1 and v0.57.0**, from source AND on the exact published bytes (4 × 12/12) | Live execution |
+| CrossLayerHtlc contract behaviour (h01–h13) | **Synthetically qualified on BOTH v0.50.1 and v0.57.0**, from source AND on the exact published bytes | Live execution |
 | CrossLayerHtlc publication admission + address | **Synthetically qualified on BOTH v0.50.1 and v0.57.0** | Publication itself |
 | Web Tari Universe as a supported wallet | **Implemented + synthetically qualified**; late-approval guard and request durability checked against the wallet's source (`aec8e76`) | Opened inside a real wallet frame (`FIRST_LIVE_SWAP.md` step 12) |
 | Sapient extension | **Implemented**, used by the existing live-verified AMM flows | — |
 | Sapient Android (WalletConnect) | **Implemented upstream, not qualified here** | The connector's opt-in transport needs a pairing test |
 | Browser-native L1 signing | **Blocked** | `docs/L1_DAPP_INTERFACE_PROPOSAL.md`; no wallet implements `tari_l1*` |
 | Which engine Esmeralda runs today | **Blocked in this environment** (proxy 403) | `node tools/l1-companion/check-network.mjs --base-node-grpc 127.0.0.1:18142`. It does not gate publication or behaviour (both cohorts qualified). It DOES gate the app if the indexer reports a version this build was never verified against (0.56/0.57): runbook §11a |
-| Atomicity under a disclosing-but-failed claim | **Repaired and synthetically qualified** (§2b); **not cryptographic** — conditional on a claim committing before expiry | Cannot be qualified away; it is a liveness property |
+| Atomicity under a disclosing-but-failed claim | **Failure handling repaired** (§2b); the loss itself is **not prevented** and is reachable by an adversary who contends for the escrow's lock — demonstrated by engine test h13 and two simulator attack tests | Only the two-phase claim of `CROSS_LAYER_ATOMICITY_REVIEW.md` §5A removes the profit; a true guarantee needs the upstream lock fix (§5D) |
 | Epoch ⇄ L1 clock coupling the deadline checks rely on | **Synthetically qualified** against upstream constants and a published activation point | `check-network.mjs` clock agreement on the live network |
 | Anything on mainnet | **Mainnet unqualified** | Out of scope; the companion refuses mainnet outright |
 
@@ -280,9 +290,16 @@ be watching.
    until the version is observed and classified (runbook §11a). Upstream's notes announce no reset
    and an unchanged CBOR encoding, and the contract is qualified on v0.57.0, so this is expected
    to be a one-line, evidence-backed change — but it is the operator's to make.
-5. **Residual risks that no code here removes** (§2b): a wallet that broadcasts a late approval by
-   itself; claims landing in the expiry epoch; lock-conflict griefing (unverified offline); and the
-   wall-clock watch the second claimant must keep inside a block-counted gap.
+5. **The preimage-disclosure loss is not prevented.** See
+   `docs/CROSS_LAYER_ATOMICITY_REVIEW.md`: the secret is public at submission, and a counterparty
+   that contends for the escrow's substate lock can keep the claim from committing. It is
+   liveness-dependent rather than cheaply exploitable — the conflict only defers the claim with the
+   input declarations today's wallet emits, and proposal selection is randomised with no fee
+   priority — but it is not cryptographically excluded, and neither a revised hashlock nor adaptor
+   signatures would exclude it.
+6. **Other residual risks that no code here removes** (§2b): a wallet that broadcasts a late
+   approval by itself; claims landing in the expiry epoch; and the wall-clock watch the second
+   claimant must keep inside a block-counted gap.
 
 ## 5. Exact live-testnet qualification steps (human operator, Esmeralda only)
 

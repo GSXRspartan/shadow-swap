@@ -270,6 +270,19 @@ Three ways forward, best first:
    handoff.)
 3. **Do not proceed.** Both legs remain refundable; nothing is lost by stopping here.
 
+## 10g. Wallet requirement to verify before any meaningful value
+
+The L2 claim's safety against a contending third party depends on the **wallet** declaring the
+escrow input *unversioned*. Today's wallet does (`InputDeclaration::write` sets no version), which
+makes a lock conflict merely defer the claim; a wallet declaring it versioned would turn the same
+conflict into a terminal abort. Shadow Swap cannot set this — the dApp sends instructions and the
+wallet resolves inputs — so it must be verified per wallet.
+
+For each wallet used, capture the submitted transaction's declared inputs (walletd logs them; for
+the extension and Web Universe, ask the maintainer or read the gossiped transaction from an
+indexer) and confirm the escrow component appears with **no version**. Record it in the acceptance
+file. Background and why it matters: `docs/CROSS_LAYER_ATOMICITY_REVIEW.md` §3.4.
+
 ## 11a. If the indexer version is refused
 
 `check-network.mjs` prints `REFUSED by this build` when the official indexers run a version this

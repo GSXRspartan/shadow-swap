@@ -7,6 +7,11 @@ in both directions plus both independent refunds. Every command is from
 **Nothing here has been executed by Shadow Swap's tooling or by any assistant.** Steps marked
 **[funds]** spend testnet value; step 8 is **[permanent]**. Mainnet is out of scope throughout.
 
+> **Use minimal amounts.** A known loss scenario is not cryptographically prevented: a counterparty
+> can learn your preimage from a claim that does not commit, and can contend for the escrow's lock
+> to keep it from committing. The attack's profit scales with the swap; its cost does not. Read
+> `docs/CROSS_LAYER_ATOMICITY_REVIEW.md` §1 and §9 before choosing an amount.
+
 Conventions: **WSL** = bash on Ubuntu (all Rust and template work); **PS** = PowerShell on the
 Windows host (wallet binaries, if you run them there).
 
