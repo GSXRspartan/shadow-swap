@@ -541,3 +541,30 @@ test('the 10-confirmation policy fits inside every deadline on both networks, af
     assert.equal(b.marginSpend.observeReveal + b.marginSpend.l1ClaimToDepth + b.marginSpend.slack, b.marginSpend.margin);
   }
 });
+
+test('a browser funds L2 against the companion\'s recorded tip only while it is fresh, and only biased upward', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  // The user's COMPANION reads L1 (and records the tip); the user's BROWSER then has no L1 port.
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDED');
+  assert.deepEqual(u.l1TipObservation, { height: chain.tip, atUnixMs: 1_000 });
+  const { l1: _l1, l1Execute: _x, ...browser } = user.ports;
+
+  assert.equal(pc.conservativeL1TipEstimate(u, 1_000), chain.tip + 2, 'margin applied even at age zero');
+  assert.equal(pc.conservativeL1TipEstimate(u, 1_000 + 60_000), chain.tip + 2 + 2, '60s at 30s blocks adds two blocks');
+  assert.equal(pc.conservativeL1TipEstimate(u, 1_000 + pc.L1_TIP_OBSERVATION_MAX_AGE_MS + 1), undefined, 'stale reads are not used');
+  assert.equal(pc.conservativeL1TipEstimate({ ...u, l1TipObservation: undefined }, 1_000), undefined);
+
+  const stale = await pc.executeAction(u, 'FUND_L2', { ...browser, now: () => 1_000 + pc.L1_TIP_OBSERVATION_MAX_AGE_MS + 1, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, 1_000 + pc.L1_TIP_OBSERVATION_MAX_AGE_MS + 1) });
+  assert.equal(stale.executed, false, 'no fresh L1 tip, no funding');
+  assert.equal(chain.escrows.size, 0);
+  const fresh = await pc.executeAction(u, 'FUND_L2', { ...browser, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, 1_000) });
+  assert.equal(fresh.executed, true, fresh.reason);
+  assert.equal(chain.escrows.size, 1);
+});

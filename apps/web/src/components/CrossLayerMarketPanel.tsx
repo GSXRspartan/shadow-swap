@@ -26,6 +26,7 @@ import {
   accountOwnerPublicKey,
   assessSwap,
   companionCommandFor,
+  conservativeL1TipEstimate,
   executeAction,
   refreshSwap,
   capabilityGaps,
@@ -208,7 +209,12 @@ export function CrossLayerMarketPanel() {
   // for either would let a stale deadline look live (see `assessSwap`).
   const position = useMemo<ObservedChainPosition>(() => {
     const epoch = marketplaceCurrentEpoch();
-    return /^\d+$/.test(epoch) && epoch !== '0' ? { l2CurrentEpoch: Number(epoch) } : {};
+    // The L1 tip only as the companion last read it, and only biased upward and while fresh.
+    const tip = record === undefined ? undefined : conservativeL1TipEstimate(record, Date.now());
+    return {
+      ...(/^\d+$/.test(epoch) && epoch !== '0' ? { l2CurrentEpoch: Number(epoch) } : {}),
+      ...(tip === undefined ? {} : { l1TipHeight: tip }),
+    };
   }, [wallet.identityEpoch, record]);
 
   const assessment = useMemo<SwapAssessment | undefined>(
@@ -249,6 +255,7 @@ export function CrossLayerMarketPanel() {
       l2Account: account,
       l2PublicKeyHex: ownKey,
       l1FeePerGramRaw: L1_FEE_PER_GRAM_RAW,
+      l1TipEstimate: (r) => conservativeL1TipEstimate(r, Date.now()),
     };
   }, [walletBridge, wallet, record, position.l2CurrentEpoch, sealedText, passphrase, config.network, persist]);
 
@@ -505,7 +512,15 @@ export function CrossLayerMarketPanel() {
               />
             )}
             <DataRow label="Current L2 epoch" value={position.l2CurrentEpoch === undefined ? 'not read — connect to a verified indexer' : String(position.l2CurrentEpoch)} tone={position.l2CurrentEpoch === undefined ? 'warn' : undefined} />
-            <DataRow label="Current L1 height" value="not readable in a browser — supplied by your local L1 wallet companion" tone="warn" />
+            <DataRow
+              label="Current L1 height"
+              value={
+                position.l1TipHeight === undefined
+                  ? 'not readable in a browser — refresh it with the L1 companion (status) and import the record'
+                  : `≈ ${position.l1TipHeight} (upward estimate from the companion's read of ${record.l1TipObservation?.height ?? '—'})`
+              }
+              tone="warn"
+            />
             {assessment?.recovery !== undefined && (
               <DataRow
                 label="Your refund path"

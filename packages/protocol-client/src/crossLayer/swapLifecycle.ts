@@ -125,6 +125,11 @@ export interface CrossLayerSwapRecord {
     readonly requestId?: string;
     readonly startedAtUnixMs: number;
   };
+  /**
+   * The last L1 tip the local companion actually read, and when. A browser cannot read the L1
+   * tip, so it may use this — only conservatively (see `conservativeL1TipEstimate`).
+   */
+  readonly l1TipObservation?: { readonly height: number; readonly atUnixMs: number };
   /** This client's own L2 public key (hex), from its account's owner rule — chain data. */
   readonly ownL2PublicKey?: string;
   /** The recorded CrossLayerHtlc template the L2 escrow must be an instance of. */

@@ -26,6 +26,7 @@
 import { buildEscrowClaim, buildEscrowFund, buildEscrowRefund, type EscrowCall } from './escrowCalls.js';
 import type { CrossLayerEscrowState } from './escrowSubstate.js';
 import type { L1AtomicSwapTransport } from './l1Adapter.js';
+import { CHAIN_TIMING, l1BlockSeconds } from './atomicSwap.js';
 import { markSwapUnknown, type CrossLayerSwapRecord, type SwapAction } from './swapLifecycle.js';
 import {
   applyL1Observation,
@@ -100,6 +101,11 @@ export interface ExecutorPorts {
   readonly l1FeePerGramRaw: string;
   readonly now?: () => number;
   /**
+   * Where there is no L1 port (a browser), an upward-biased L1 tip estimate derived from the
+   * companion's last recorded read (`conservativeL1TipEstimate`). Never used for an L1 action.
+   */
+  readonly l1TipEstimate?: (record: CrossLayerSwapRecord) => number | undefined;
+  /**
    * The L1 step runner (`executeL1Step` in l1Execution.ts). Injected rather than imported so
    * that a browser build, which has no L1 signer, never bundles the L1 claim path at all.
    */
@@ -142,10 +148,12 @@ export async function refreshSwap(input: CrossLayerSwapRecord, ports: ExecutorPo
 
   const epoch = await attempt(() => ports.l2Chain.currentEpoch());
   const tip = ports.l1 === undefined ? undefined : await attempt(() => ports.l1!.tipHeight());
+  const estimate = ports.l1 === undefined ? ports.l1TipEstimate?.(record) : undefined;
   const position: ObservedChainPosition = {
     ...(epoch.ok && epoch.value !== undefined ? { l2CurrentEpoch: epoch.value } : {}),
-    ...(tip !== undefined && tip.ok ? { l1TipHeight: tip.value } : {}),
+    ...(tip !== undefined && tip.ok ? { l1TipHeight: tip.value } : estimate !== undefined ? { l1TipHeight: estimate } : {}),
   };
+  if (tip !== undefined && tip.ok) record = { ...record, l1TipObservation: { height: tip.value, atUnixMs: now() } };
   if (!epoch.ok) notes.push(`L2 epoch not read: ${epoch.error}`);
   if (tip !== undefined && !tip.ok) notes.push(`L1 tip not read: ${tip.error}`);
 
@@ -400,3 +408,24 @@ export function companionCommandFor(action: 'FUND_L1' | 'CLAIM_L1' | 'REFUND_L1'
 
 /** Re-export so the web and the companion name actions identically. */
 export type { SwapAction };
+
+/** How old a companion tip read may be before a browser stops relying on it. */
+export const L1_TIP_OBSERVATION_MAX_AGE_MS = 30 * 60 * 1000;
+
+/**
+ * An L1 tip estimate for a client with no L1 reader, biased UPWARD: the companion's last read,
+ * plus every block that could have been mined since at the network's target rate, plus a
+ * margin. A higher tip only ever makes a deadline check stricter (less L1 time left), so an
+ * estimate can refuse a step that was safe but never permit one that was not. Older than
+ * `L1_TIP_OBSERVATION_MAX_AGE_MS`, or with no read at all, it is `undefined`.
+ */
+export function conservativeL1TipEstimate(record: CrossLayerSwapRecord, nowMs: number, marginBlocks = 2): number | undefined {
+  const obs = record.l1TipObservation;
+  const network = timingNetworkFor(record.network);
+  if (obs === undefined || network === undefined) return undefined;
+  const age = nowMs - obs.atUnixMs;
+  if (!Number.isFinite(age) || age < 0 || age > L1_TIP_OBSERVATION_MAX_AGE_MS) return undefined;
+  if (!Number.isSafeInteger(obs.height) || obs.height <= 0) return undefined;
+  const block = l1BlockSeconds(CHAIN_TIMING[network]);
+  return obs.height + Math.ceil(age / 1000 / block) + marginBlocks;
+}
