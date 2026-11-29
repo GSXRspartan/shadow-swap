@@ -37,6 +37,16 @@ class Chain {
     this.tip = 100000;
     this.indexerLag = 0; // epochs the indexer reports behind consensus
     this.failClaims = 0; // the next N claims are REJECTED whatever their merit (fee payment failed)
+    // An ADVERSARY holding a write lock on this escrow component. Ootle takes an input's lock type
+    // from the transaction's own declaration (`InputDeclaration.is_write`, write by default in
+    // JSON), validates only that the substate KIND is declarable, and treats the declaration as an
+    // upper bound -- so any party may write-lock any component with a cheap, otherwise-valid
+    // transaction it is fully authorised to send (e.g. reading `terms()`). A write lock held by
+    // another transaction is a HARD conflict (`is_versioned_lock_conflict_hard`: existing Write =>
+    // true), and a hard conflict ABORTS the transaction that requests the lock. So this models a
+    // deliberate, repeatable abort of the claimant's claim. See docs/CROSS_LAYER_ATOMICITY_REVIEW.md
+    this.griefedEscrow = undefined;
+    this.griefTxs = 0; // what the attack costs the adversary, in transactions
     this.escrows = new Map();
     this.l2txs = new Map();
     this.l1 = new Map();
@@ -72,8 +82,10 @@ class Chain {
     if (call.action === 'CLAIM_L2') {
       const preimage = ins[0].args[0];
       this.disclosed.add(preimage); // in the transaction body whatever happens next
-      const feeFailed = this.failClaims > 0;
-      if (feeFailed) this.failClaims -= 1;
+      const griefed = this.griefedEscrow === ins[0].componentAddress;
+      if (griefed) this.griefTxs += 1;
+      const feeFailed = griefed || this.failClaims > 0;
+      if (!griefed && this.failClaims > 0) this.failClaims -= 1;
       const ok = !feeFailed && e && e.status === 'Funded' && e.claimantPublicKeyHex === signerPk && this.epoch < e.expiresAtEpoch && sha(preimage) === e.hashLockHex;
       if (ok) {
         e.status = 'Claimed'; e.revealedPreimageHex = preimage; e.balanceRaw = '0';
@@ -129,6 +141,15 @@ class Chain {
       ...(o.amountMode === 'PROMISE' ? { minimumValuePromiseMicro: o.amount } : {}),
       ...(this.openingFor === undefined ? {} : { amountEvidence: this.openingFor(o) }),
     };
+  }
+  /**
+   * A transaction that write-locks the escrow and carries NO secret: the "canary" of
+   * docs/CROSS_LAYER_ATOMICITY_REVIEW.md §7. It conflicts with exactly what a claim conflicts with,
+   * so it fails under the same griefing -- and it tells the claimant that BEFORE it discloses.
+   */
+  probeWriteLock(component) {
+    if (this.griefedEscrow === component) { this.griefTxs += 1; return false; }
+    return this.escrows.has(component);
   }
   get epoch() { return Math.floor((this.tip - 100) / 80); }
   /** `epochs` advances whole epochs' worth of L1 blocks: the only way an epoch can pass. */
@@ -1126,4 +1147,105 @@ test('clock agreement: the published Esmeralda activation point fits the constan
   assert.equal(pc.clockAgreement(t, 12950, 1_036_180).ok, true, 'an indexer one epoch behind is tolerated');
   assert.equal(pc.clockAgreement(t, 12949, 1_036_180).ok, false, 'two epochs behind is not');
   assert.equal(pc.clockAgreement(t, 12952, 1_036_180).ok, false, 'an epoch AHEAD of the L1 tip means the node is behind or the constants are wrong');
+});
+
+// ---------------------------------------------------------------------------------------------
+// The counterparty knows the secret AND actively prevents the claim from committing
+// ---------------------------------------------------------------------------------------------
+//
+// Round 4 showed that a claim which discloses without committing loses the trade, and treated it as
+// a liveness assumption. This models the adversary the review found: one who BOTH reads the secret
+// from the gossiped body of a claim that never commits, AND makes every claim fail on demand by
+// holding a write lock on the escrow. Both halves are verified against upstream source in
+// docs/CROSS_LAYER_ATOMICITY_REVIEW.md §2-§4; what is modelled here is the consequence for a swap.
+
+test('attack: the counterparty griefs the escrow, takes the secret from the first attempt, and ends with BOTH legs', async () => {
+  const chain = new Chain();
+  const { user: alice, maker: bob, u: u0, m } = await bothFunded(chain);
+  // Bob pre-positions: he keeps a write lock on his own escrow from before Alice ever claims. He
+  // must, because Alice's claim is gossiped before it is sequenced, so reacting to it would lose
+  // the race -- holding the lock continuously does not.
+  chain.griefedEscrow = m.l2EscrowComponent;
+
+  let u = u0;
+  // Attempt 1 discloses the secret and commits nothing.
+  const first = await pc.executeAction(u, 'CLAIM_L2', alice.ports);
+  assert.equal(first.executed, true, 'the client had every reason to claim: the escrow was funded and in time');
+  assert.equal(chain.disclosed.size, 1, 'the secret is public from the FIRST attempt');
+  assert.equal(chain.escrows.get(m.l2EscrowComponent).status, 'Funded', 'and nothing was claimed');
+  u = await refresh(alice, first.record);
+  assert.equal(u.revealAttempt.attempts, 1);
+
+  // Round 4's repair does the right thing -- keep claiming while a claim can still land -- and it
+  // cannot help, because the adversary controls whether a claim lands.
+  while (chain.epoch < m.l2ExpiresAtEpoch) {
+    const r = await pc.executeAction(u, 'CLAIM_L2', alice.ports);
+    u = await refresh(alice, r.record);
+    chain.mine(0, 1);
+  }
+  assert.ok(u.revealAttempt.attempts >= 3, 'the client kept trying for the whole window');
+  assert.equal(chain.escrows.get(m.l2EscrowComponent).status, 'Funded');
+
+  // Bob now takes both legs. His L1 claim cannot be blocked by anyone: Minotari has no equivalent
+  // of a lock conflict, so the asymmetry is the whole attack.
+  const leaked = [...chain.disclosed][0];
+  const refund = await pc.executeAction(await refresh(bob, m), 'REFUND_L2', bob.ports);
+  assert.equal(refund.executed, true, refund.reason);
+  const stolen = chain.claimL1(bob.l1Address, u.l1OutputHashHex, leaked);
+  assert.equal(stolen.results.is_success, true);
+  assert.ok(chain.tip < chain.l1.get(u.l1OutputHashHex).refundHeight, 'and he did it before Alice could refund');
+
+  // Alice ends with neither leg.
+  u = await refresh(alice, u);
+  while (chain.tip < u.l1RefundHeight) chain.mine(50);
+  u = await refresh(alice, u);
+  const back = await pc.executeAction(u, 'REFUND_L1', alice.ports);
+  assert.equal(back.executed, false, 'her own L1 output is gone');
+  assert.equal(chain.l1.get(u.l1OutputHashHex).spent.by, 'CLAIM');
+
+  // What it cost him: one cheap transaction per claim attempt. Nothing in this client can change
+  // that, which is why the fix cannot live here.
+  assert.ok(chain.griefTxs >= u.revealAttempt.attempts);
+});
+
+test('attack: no client-side setting prevents it — the margin, a fresh read and the retry all behave correctly and still lose', async () => {
+  const chain = new Chain();
+  const { user: alice, u: u0, m } = await bothFunded(chain);
+  chain.griefedEscrow = m.l2EscrowComponent;
+  // Claim at the earliest possible moment, with the largest possible margin: 4 whole epochs.
+  assert.ok(m.l2ExpiresAtEpoch - chain.epoch >= 4);
+  const fresh = await pc.refreshSwap(u0, alice.ports);
+  assert.equal(pc.assessSwap(u0, fresh.position).action, 'CLAIM_L2', 'every pre-condition is satisfied');
+  const r = await pc.executeAction(u0, 'CLAIM_L2', alice.ports);
+  assert.equal(r.executed, true);
+  assert.equal(chain.disclosed.size, 1, 'the margin does not protect the secret: disclosure is at submission');
+  // CLAIM_L2_SAFETY_EPOCHS bounds WHEN a first claim may be sent. It cannot bound whether it lands.
+  assert.equal(pc.CLAIM_L2_SAFETY_EPOCHS, 1);
+});
+
+test('mitigation (specified, not implemented): a no-secret write-lock probe detects the griefing before anything is disclosed', async () => {
+  // The canary of the review's §7: a transaction that conflicts with exactly what a claim conflicts
+  // with, and carries no secret. It does not prevent the attack -- the adversary can start griefing
+  // in the block after a probe commits -- so it is a risk reduction, not a guarantee. It is modelled
+  // here rather than shipped, because adopting it is a decision for the operator.
+  const chain = new Chain();
+  const { user: alice, u: u0, m } = await bothFunded(chain);
+
+  // Unattacked: the probe commits, so claiming is reasonable.
+  assert.equal(chain.probeWriteLock(m.l2EscrowComponent), true);
+
+  // Under attack: the probe fails for the same reason a claim would, and a client that refuses to
+  // disclose on a failed probe discloses NOTHING.
+  chain.griefedEscrow = m.l2EscrowComponent;
+  assert.equal(chain.probeWriteLock(m.l2EscrowComponent), false);
+  if (chain.probeWriteLock(m.l2EscrowComponent) === false) {
+    assert.equal(chain.disclosed.size, 0, 'the secret never left the client');
+  }
+  // The trade then simply times out: both legs refund, which is the outcome a failed trade should
+  // have. Compare the test above, where the same client lost both legs.
+  while (chain.epoch < m.l2ExpiresAtEpoch) chain.mine(0, 1);
+  const u = await refresh(alice, u0);
+  const v = pc.assessSwap(u, (await pc.refreshSwap(u, alice.ports)).position);
+  assert.notEqual(v.action, 'CLAIM_L2', 'expired, and nothing was ever disclosed');
+  assert.equal(chain.disclosed.size, 0);
 });

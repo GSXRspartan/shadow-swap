@@ -179,7 +179,13 @@ export interface CrossLayerSwapRecord {
  * claim. A claim transaction carries the preimage in its body, so a claim that is broadcast and
  * then FAILS (because it landed in the expiry epoch) has disclosed the secret without taking the
  * escrow: the counterparty could then claim the L1 output with it AND recover its own L2 escrow.
- * One clear epoch of margin means a claim is never attempted where that can happen.
+ * One clear epoch of margin means a FIRST claim is never attempted where that can happen.
+ *
+ * It bounds WHEN a first claim may be sent. It cannot bound whether that claim commits: the
+ * preimage is public from the moment the wallet broadcasts it (Ootle gossips every transaction on
+ * one network-wide topic before executing it), and a third party can contend for the escrow's
+ * substate lock. So this is a risk reduction, not a guarantee, and once `revealAttempt` is set it
+ * is deliberately ignored — see docs/CROSS_LAYER_ATOMICITY_REVIEW.md.
  */
 export const CLAIM_L2_SAFETY_EPOCHS = 1;
 

@@ -34,6 +34,10 @@
 //       preimage, wrong signer, too late) or by a refund — only a successful claim publishes
 //   h12 the published preimage is CURRENT STATE, not history: it survives later epochs and
 //       unrelated transactions, so recovering it never depends on transaction-body retention
+//   h13 THE FAILURE THIS TEMPLATE CANNOT ADDRESS: once the escrow expires, a funder holding a
+//       preimage leaked by a claim that never committed refunds this leg and keeps the preimage,
+//       and the claimant has no call that could have stopped it. See
+//       docs/CROSS_LAYER_ATOMICITY_REVIEW.md
 //
 // The template also asserts `locked_amount().is_zero()`, and that one is NOT tested here: the
 // test tooling has no way to hand a template a bucket with a locked portion, so there is no way
@@ -889,4 +893,71 @@ fn h12_the_published_preimage_is_current_state_and_outlives_later_activity() {
     let p = w.claimant_proof.clone();
     let reason = format!("{:?}", w.t.execute_expect_failure(tx, vec![p]));
     assert!(reason.contains("already been settled"), "{reason}");
+}
+
+#[test]
+fn h13_a_leaked_preimage_gives_the_claimant_no_protection_once_the_escrow_expires() {
+    // The loss scenario, executed in the engine rather than argued about.
+    //
+    // A claim carries its preimage in the transaction body, and Ootle gossips every transaction on
+    // one network-wide topic BEFORE executing it (`p2p/src/gossip.rs`: TRANSACTION_TOPIC, "shared by
+    // every node that participates in the transaction mesh — validators and indexers alike"), which
+    // any indexer subscribes to. So a counterparty obtains the preimage from a claim that never
+    // commits. Whether that claim failed for fees, for an expiry it raced, or because a third party
+    // deliberately write-locked this component, the engine sees the same thing: no claim, and a
+    // preimage that is public off-chain while the escrow is untouched.
+    //
+    // This test pins what the template then does, and what it CANNOT do.
+    let mut w = world();
+    let claimant_pk = pk(&w.claimant_key);
+    let funder_acct = w.funder;
+    let x = fungible(&mut w, "TARI", funder_acct);
+    let (preimage, hash) = l1_preimage_and_hash();
+    let htlc = fund(&mut w, x, 1_000_000, hash, claimant_pk, 20, L1_LEG);
+
+    // The claimant's claim did not commit, so NOTHING on chain records the disclosure. An observer
+    // reading only L2 state cannot tell a leaked secret from an unused one — which is exactly why
+    // the client has to assume the worst the moment it hands a claim to a wallet.
+    let before: Option<Vec<u8>> = w.t.call_method(htlc, "revealed_preimage", args![], vec![]);
+    assert!(before.is_none(), "a claim that never committed records nothing");
+
+    // There is no call the claimant could make to reserve this escrow, block the refund, or
+    // register that it holds the preimage. The callable surface is fund/claim/refund/terms/
+    // revealed_preimage and nothing else (p01 pins the exact set), so no amount of client-side
+    // care can create a defence that the template does not offer.
+    for defence in ["reserve", "extend", "lock", "register_preimage"] {
+        let tx = w
+            .t
+            .transaction()
+            .call_method(htlc, defence, args![])
+            .build_and_seal(&w.claimant_key);
+        let p = w.claimant_proof.clone();
+        w.t.execute_expect_failure(tx, vec![p]);
+    }
+
+    // The escrow expires with the preimage public and the funds untouched.
+    set_epoch(&mut w, 20);
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    let reason = format!("{:?}", w.t.execute_expect_failure(tx, vec![p]));
+    assert!(reason.contains("expired"), "{reason}");
+
+    // The funder refunds in full, and the preimage it leaked still opens the other leg: it holds
+    // this leg's funds AND the secret for the counterparty leg. That is the loss, and it is the
+    // template behaving exactly as specified — h04/h05/h06 require this refund to succeed.
+    let funder_before = balance(&mut w, funder_acct, x);
+    let tx = refund_tx(&w, htlc);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+    assert_eq!(
+        balance(&mut w, funder_acct, x) - funder_before,
+        Amount::from(1_000_000u64),
+        "the funder recovers the whole escrow"
+    );
+    let digest: [u8; 32] = Sha256::digest(&preimage).into();
+    assert_eq!(
+        Hash32::from_array(digest),
+        hash,
+        "and the preimage it leaked is a valid opening of the hash both legs commit to"
+    );
 }
