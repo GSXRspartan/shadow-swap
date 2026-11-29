@@ -1,0 +1,88 @@
+From 0628e895ca382a255e5a9a6342e198b323711744 Mon Sep 17 00:00:00 2001
+From: Shadow Swap <noreply@example.invalid>
+Date: Sun, 29 Nov 2026 18:19:40 +0000
+Subject: [PATCH] fix(wallet): HTLC output promises its amount
+ (minimum_value_promise)
+
+send_sha_atomic_swap_transaction built the HTLC output with RecipientSpec::stealth,
+whose minimum_value_promise defaults to zero. A Minotari amount is a Pedersen
+commitment, so nothing on chain stated what the output held, and a counterparty
+deciding whether to fund the other leg of a swap had no way to verify it from a
+base node.
+
+Set the promise to the amount sent. Consensus already binds it: the range proof
+proves value - promise >= 0 for exactly this commitment, and the metadata signature
+signs it. The same pattern (stealth, DiffieHellmanEncrypted, non-zero promise)
+already ships in this file. The amount is already public to anyone who reads the
+swap terms, and the claimant's wallet recovers it anyway, so nothing new leaks.
+
+test_htlc_send_and_claim now asserts the promise equals the amount, that the
+output's range proof and metadata signature verify with it, and that a raised or
+stripped promise is refused. Without the fix it fails with left 0, right 10000.
+---
+ .../wallet/src/transaction_service/service.rs |  1 +
+ .../transaction_service_tests/service.rs      | 36 +++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/base_layer/wallet/src/transaction_service/service.rs b/base_layer/wallet/src/transaction_service/service.rs
+index 4f2ddb6a1..32b51361f 100644
+--- a/base_layer/wallet/src/transaction_service/service.rs
++++ b/base_layer/wallet/src/transaction_service/service.rs
+@@ -2308,6 +2308,7 @@ where
+         // spend key, because this wallet is the one that can execute the refund branch.
+         tx_builder.with_recipient_spec(
+             RecipientSpec::stealth(destination.clone(), amount, output_features, payment_id.clone())
++                .with_minimum_value_promise(amount)
+                 .with_keys(RecipientKeys::DiffieHellmanEncrypted)
+                 .with_script(script)
+                 .with_covenant(covenant)
+diff --git a/base_layer/wallet/tests/transaction_service_tests/service.rs b/base_layer/wallet/tests/transaction_service_tests/service.rs
+index dfad1a212..b0f9e29a0 100644
+--- a/base_layer/wallet/tests/transaction_service_tests/service.rs
++++ b/base_layer/wallet/tests/transaction_service_tests/service.rs
+@@ -1598,6 +1598,42 @@ async fn test_htlc_send_and_claim() {
+ 
+     let fees = completed_tx.fee;
+ 
++    // The HTLC output states its amount in a form consensus enforces: a minimum value promise equal
++    // to the amount sent. A counterparty can then verify what it holds from a base-node read alone,
++    // without the funder's word or the recipient's keys.
++    assert_eq!(output.minimum_value_promise, value, "the HTLC output must promise its full amount");
++    let htlc_in_tx = completed_tx
++        .transaction
++        .body
++        .outputs()
++        .iter()
++        .find(|o| o.hash() == output.hash())
++        .expect("the HTLC output is in the funding transaction");
++    assert_eq!(htlc_in_tx.minimum_value_promise, value);
++    // The promise is valid AND bound to this commitment. Consensus checks an output's range proof
++    // (a proof that `value - promise >= 0` for exactly this commitment) and its metadata signature
++    // (which signs the promise). So the genuine output passes both, and neither raising the promise
++    // above the committed value nor stripping it to zero survives.
++    htlc_in_tx
++        .verify_range_proof(&factories.range_proof)
++        .expect("the HTLC output's range proof must verify with its promise");
++    htlc_in_tx
++        .verify_metadata_signature()
++        .expect("the HTLC output's metadata signature must verify with its promise");
++    for forged in [value + MicroMinotari::from(1), MicroMinotari::zero()] {
++        let mut tampered = htlc_in_tx.clone();
++        tampered.minimum_value_promise = forged;
++        assert!(
++            tampered.verify_range_proof(&factories.range_proof).is_err() ||
++                tampered.verify_metadata_signature().is_err(),
++            "a promise of {forged} on a {value} commitment must be refused"
++        );
++    }
++    // Raising it is refused by the range proof itself: there is no proof of a negative remainder.
++    let mut inflated = htlc_in_tx.clone();
++    inflated.minimum_value_promise = value + MicroMinotari::from(1);
++    assert!(inflated.verify_range_proof(&factories.range_proof).is_err());
++
+     assert_eq!(
+         alice_oms.get_balance().await.unwrap().pending_incoming_balance,
+         initial_wallet_value - fees
+-- 
+2.43.0
+
