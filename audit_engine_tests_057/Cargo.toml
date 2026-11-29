@@ -1,0 +1,29 @@
+[workspace]
+
+[package]
+name = "audit_engine_tests_057"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# The CrossLayerHtlc behaviour suite (h01-h12), executed by the Ootle v0.57.0 engine.
+#
+# audit_engine_tests pins the v0.50.1 cohort. Publication admission on v0.57.0 was already shown
+# (tools/template-compat-057); admission says nothing about EXECUTION, so this crate runs the very
+# same test file (tests/cross_layer_htlc.rs is a symlink) against the very same template source
+# (templates/*/Cargo.toml point their [lib] path at the original sources), with only the engine
+# cohort changed. Not a CI member: it compiles a second tari-ootle cohort.
+
+[dev-dependencies]
+tari_crypto = "0.24.1"
+tari_template_test_tooling = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_template_lib = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_template_abi = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_ootle_transaction = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_ootle_common_types = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_engine_types = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_engine = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_template_builtin = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0", features = ["templates"] }
+ootle_byte_type = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+rand = "0.10"
+sha2 = "0.10"

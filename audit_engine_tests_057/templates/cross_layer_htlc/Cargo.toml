@@ -1,0 +1,21 @@
+# The SAME source as templates/cross_layer_htlc, compiled against the Ootle v0.57.0 cohort.
+# Nothing here is a copy: [lib] path points at the one source file, so the two suites cannot drift.
+[workspace]
+
+[package]
+name = "cross_layer_htlc"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+path = "../../../templates/cross_layer_htlc/src/lib.rs"
+
+[dependencies]
+tari_template_abi = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_template_lib = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"

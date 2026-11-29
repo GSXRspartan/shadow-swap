@@ -39,6 +39,8 @@
 // test tooling has no way to hand a template a bucket with a locked portion, so there is no way
 // to drive the branch. It is a defensive assert with no coverage, and saying so is better than
 // listing it as proven. (`revealed_asset_pool` carries the same untested assert.)
+// `htlc_engine_057` is set by audit_engine_tests_057/build.rs, which runs this same file on v0.57.0.
+#![allow(unexpected_cfgs)]
 use ootle_byte_type::ToByteType;
 use sha2::{Digest, Sha256};
 use tari_crypto::{
@@ -58,6 +60,14 @@ use tari_template_test_tooling::support::value_proof::value_proofs_for_commitmen
 use tari_template_test_tooling::TemplateTest;
 
 const CRATE_PATH: &str = env!("CARGO_MANIFEST_DIR");
+/// The template crate to compile, relative to CRATE_PATH. This file is also the v0.57.0 suite
+/// (`audit_engine_tests_057/tests/cross_layer_htlc.rs` is a symlink to it); that crate's build.rs
+/// points this at a manifest pinning v0.57.0 whose `[lib] path` is the SAME `lib.rs`. Unset, it is
+/// the v0.50.1 template itself.
+const HTLC_TEMPLATE_DIR: &str = match option_env!("CROSS_LAYER_HTLC_TEMPLATE_DIR") {
+    Some(dir) => dir,
+    None => "../templates/cross_layer_htlc",
+};
 /// An L1 output hash stands in for the counterparty leg; the template records it, never reads it.
 const L1_LEG: &str = "ab00000000000000000000000000000000000000000000000000000000000001";
 
@@ -71,16 +81,65 @@ struct World {
     claimant_key: RistrettoSecretKey,
 }
 
+const HELPER_TEMPLATES: [&str; 3] = [
+    "templates/faucet",
+    "templates/stealth_probe",
+    "templates/confidential_probe",
+];
+
+/// The escrow template under test.
+///
+/// By default it is compiled from source (`HTLC_TEMPLATE_DIR`) beside the helper templates.
+///
+/// With `CROSS_LAYER_HTLC_PUBLISHED_WASM` set it is NOT compiled: the suite runs against those
+/// exact bytes — the walletd-optimised artifact an operator publishes — after the engine's own
+/// publication admission, under the address the engine derives from them. Execution semantics are
+/// then pinned for the bytes the network would hold rather than for a recompilation of their
+/// source. With `CROSS_LAYER_HTLC_PUBLISHED_SHA256` also set, the file is checked first, so a wrong
+/// file fails loudly instead of qualifying something else.
+fn harness() -> TemplateTest {
+    let Ok(path) = std::env::var("CROSS_LAYER_HTLC_PUBLISHED_WASM") else {
+        return TemplateTest::new(
+            CRATE_PATH,
+            std::iter::once(HTLC_TEMPLATE_DIR).chain(HELPER_TEMPLATES),
+        );
+    };
+    let code = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    if let Ok(expected) = std::env::var("CROSS_LAYER_HTLC_PUBLISHED_SHA256") {
+        let got: String = Sha256::digest(&code)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, expected.to_lowercase(), "{path} is not the artifact named");
+    }
+    let mut builder = tari_template_test_tooling::Package::builder();
+    builder.add_all_builtin_templates();
+    for helper in HELPER_TEMPLATES {
+        builder.add_template(std::path::Path::new(CRATE_PATH).join(helper));
+    }
+    let address = tari_engine_types::hashing::hash_template_code(&code);
+    let loaded = admit(&code).unwrap_or_else(|e| panic!("publication admission refused {path}: {e}"));
+    builder.add_loaded_template(address, loaded);
+    let mut t = TemplateTest::from_package(builder.build());
+    t.bootstrap_state();
+    t
+}
+
+/// The cohort's own PUBLICATION admission. v0.57.0 merged validation and loading.
+#[cfg(htlc_engine_057)]
+fn admit(code: &[u8]) -> Result<tari_engine::template::LoadedTemplate, String> {
+    tari_engine::wasm::WasmModule::validate_and_load(code).map_err(|e| e.to_string())
+}
+
+/// The cohort's own PUBLICATION admission (v0.50.1: validate, then load).
+#[cfg(not(htlc_engine_057))]
+fn admit(code: &[u8]) -> Result<tari_engine::template::LoadedTemplate, String> {
+    tari_engine::wasm::WasmModule::validate_code(code).map_err(|e| e.to_string())?;
+    tari_engine::wasm::WasmModule::load_template_from_code(code).map_err(|e| e.to_string())
+}
+
 fn world() -> World {
-    let mut t = TemplateTest::new(
-        CRATE_PATH,
-        [
-            "../templates/cross_layer_htlc",
-            "templates/faucet",
-            "templates/stealth_probe",
-            "templates/confidential_probe",
-        ],
-    );
+    let mut t = harness();
     // `rule!(public_key(..))` is satisfied by the transaction signer's key proof.
     t.enable_auto_add_proofs_from_signers();
     // A definite starting epoch, so every deadline in these tests is exact rather than relative
