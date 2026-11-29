@@ -1,0 +1,402 @@
+/**
+ * Settlement execution: the path from "the safe next step is X" to a transaction the user's own
+ * wallet signs, and back to chain evidence.
+ *
+ * `swapLifecycle.nextAction` and `swapRecovery.assessSwap` say what MAY be done. This module DOES
+ * it, through injected ports, and only the one action the user approved:
+ *
+ *   refreshSwap   reads both chains, applies every observation reducer, captures a revealed
+ *                 witness into the durable cache, resolves an in-flight submission from chain
+ *                 evidence, and attaches settlement evidence when this client's own claim is final.
+ *   executeAction re-reads, re-assesses, and refuses unless the approved action is STILL the safe
+ *                 one. It writes a `pending` marker before the wallet is asked, so a reload or a
+ *                 second click resumes the same wallet request instead of creating another.
+ *
+ * WHICH RETRIES ARE SAFE. A claim or refund SPENDS an existing escrow or output; consensus lets
+ * exactly one spend of it succeed, so after a fresh read shows it still unspent, asking again
+ * cannot double anything. A FUNDING creates a new escrow; a blind retry could create a second
+ * one. So an interrupted funding without a transaction id is never retried here — it must be
+ * resolved from chain (`RESOLVE_UNKNOWN`) first.
+ *
+ * NO KEYS. Nothing here signs. L2 calls go to the wallet as instruction requests the user
+ * approves in the wallet; L1 calls go to the local wallet companion, which asks the Minotari
+ * wallet. The unrevealed secret moves only from custody into the claim request, at that moment.
+ */
+
+import { buildEscrowClaim, buildEscrowFund, buildEscrowRefund, type EscrowCall } from './escrowCalls.js';
+import type { CrossLayerEscrowState } from './escrowSubstate.js';
+import type { L1AtomicSwapTransport } from './l1Adapter.js';
+import { markSwapUnknown, type CrossLayerSwapRecord, type SwapAction } from './swapLifecycle.js';
+import {
+  applyL1Observation,
+  applyL2EscrowObservation,
+  assessSwap,
+  confirmSettlement,
+  fundingWindowCheck,
+  receivesL2,
+  timingNetworkFor,
+  type L1Observation,
+  type ObservedChainPosition,
+  type SwapAssessment,
+} from './swapRecovery.js';
+import type { RevealedWitnessCache } from './witnessRecovery.js';
+
+export type ExecutableAction = 'FUND_L1' | 'FUND_L2' | 'CLAIM_L2' | 'CLAIM_L1' | 'REFUND_L2' | 'REFUND_L1';
+
+/** What a wallet answered to an L2 request. */
+export type WalletSubmission =
+  | { readonly status: 'SUBMITTED'; readonly transactionId: string; readonly requestId?: string }
+  | { readonly status: 'AWAITING_APPROVAL'; readonly requestId: string }
+  | { readonly status: 'DECLINED'; readonly reason: string }
+  | { readonly status: 'UNKNOWN'; readonly reason: string; readonly requestId?: string };
+
+/** The L2 signing boundary: the user's own wallet, through its approval UI. */
+export interface L2WalletPort {
+  submitEscrowCall(call: EscrowCall, context: { readonly swapId: string; readonly network: string }): Promise<WalletSubmission>;
+  /** Resumes an earlier request by id: never creates a new one, never broadcasts twice. */
+  resume(requestId: string): Promise<WalletSubmission>;
+}
+
+/** Fresh L2 reads. Every method may throw on an outage; callers treat that as "not read". */
+export interface L2ChainPort {
+  currentEpoch(): Promise<number | undefined>;
+  readEscrow(component: string): Promise<CrossLayerEscrowState>;
+  /** The CrossLayerHtlc component a funding transaction created. */
+  escrowCreatedBy(transactionId: string): Promise<string | undefined>;
+  transactionStatus(transactionId: string): Promise<'COMMITTED' | 'REJECTED' | 'NOT_FOUND' | 'UNKNOWN'>;
+  /**
+   * The preimage argument of the transaction that claimed this escrow, if transaction history
+   * still has it. A CANDIDATE only: retention is not guaranteed, so it is the last source tried.
+   */
+  claimArgumentOf?(escrowComponent: string): Promise<string | undefined>;
+}
+
+/** The L1 signing boundary: the local companion beside the user's Minotari wallet. */
+export interface L1CompanionPort extends L1AtomicSwapTransport {
+  tipHeight(): Promise<number>;
+  observeOutput(outputHashHex: string): Promise<L1Observation>;
+}
+
+/** Durable home of an UNREVEALED secret (the companion's sealed store, or `sealSecret`). */
+export interface SecretCustodyPort {
+  store(swapId: string, hashLockHex: string, preimageHex: string): Promise<void>;
+  load(swapId: string, hashLockHex: string): Promise<string | undefined>;
+}
+
+export interface SwapStorePort {
+  save(record: CrossLayerSwapRecord): Promise<void>;
+}
+
+export interface ExecutorPorts {
+  readonly l2Chain: L2ChainPort;
+  readonly l2Wallet?: L2WalletPort;
+  readonly l1?: L1CompanionPort;
+  readonly custody?: SecretCustodyPort;
+  readonly witnesses?: RevealedWitnessCache;
+  readonly store: SwapStorePort;
+  /** This client's L2 account component and its owner public key (read from chain). */
+  readonly l2Account: string;
+  readonly l2PublicKeyHex: string;
+  readonly l1FeePerGramRaw: string;
+  readonly now?: () => number;
+  /**
+   * The L1 step runner (`executeL1Step` in l1Execution.ts). Injected rather than imported so
+   * that a browser build, which has no L1 signer, never bundles the L1 claim path at all.
+   */
+  readonly l1Execute?: (step: L1StepContext) => Promise<ExecutionResult>;
+}
+
+export interface L1StepContext {
+  readonly record: CrossLayerSwapRecord;
+  readonly action: 'FUND_L1' | 'CLAIM_L1' | 'REFUND_L1';
+  readonly fresh: RefreshResult;
+  readonly ports: ExecutorPorts;
+  readonly markPending: () => Promise<void>;
+}
+
+export interface RefreshResult {
+  readonly record: CrossLayerSwapRecord;
+  readonly position: ObservedChainPosition;
+  readonly notes: readonly string[];
+  readonly escrow?: CrossLayerEscrowState;
+}
+
+const L2_ACTIONS: readonly ExecutableAction[] = ['FUND_L2', 'CLAIM_L2', 'REFUND_L2'];
+const SPENDS: readonly ExecutableAction[] = ['CLAIM_L2', 'REFUND_L2', 'CLAIM_L1', 'REFUND_L1'];
+
+export async function attempt<T>(f: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  try {
+    return { ok: true, value: await f() };
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+}
+
+/**
+ * Reads both chains and folds every observation into the record. Never submits anything.
+ */
+export async function refreshSwap(input: CrossLayerSwapRecord, ports: ExecutorPorts): Promise<RefreshResult> {
+  const now = ports.now ?? Date.now;
+  const notes: string[] = [];
+  let record = input;
+
+  const epoch = await attempt(() => ports.l2Chain.currentEpoch());
+  const tip = ports.l1 === undefined ? undefined : await attempt(() => ports.l1!.tipHeight());
+  const position: ObservedChainPosition = {
+    ...(epoch.ok && epoch.value !== undefined ? { l2CurrentEpoch: epoch.value } : {}),
+    ...(tip !== undefined && tip.ok ? { l1TipHeight: tip.value } : {}),
+  };
+  if (!epoch.ok) notes.push(`L2 epoch not read: ${epoch.error}`);
+  if (tip !== undefined && !tip.ok) notes.push(`L1 tip not read: ${tip.error}`);
+
+  // Find the escrow a funding created, if the record does not know it yet.
+  if (record.l2EscrowComponent === undefined && record.l2FundingTxId !== undefined) {
+    const created = await attempt(() => ports.l2Chain.escrowCreatedBy(record.l2FundingTxId!));
+    if (created.ok && created.value !== undefined) record = { ...record, l2EscrowComponent: created.value, updatedAtUnixMs: now() };
+  }
+
+  // L1 first: the L2 transitions depend on whether the L1 leg is confirmed.
+  if (record.l1OutputHashHex !== undefined && ports.l1 !== undefined) {
+    const obs = await attempt(() => ports.l1!.observeOutput(record.l1OutputHashHex!));
+    if (obs.ok) {
+      const applied = applyL1Observation(record, obs.value, now());
+      record = applied.record;
+      if (applied.note !== '') notes.push(applied.note);
+      // L1 settlement for the party that receives XTM.
+      if (!receivesL2(record) && obs.value.kind === 'SPENT' && record.l1ClaimTxId !== undefined) {
+        const settled = confirmSettlement(
+          record,
+          { kind: 'L1_OUTPUT_CLAIMED', outputHashHex: obs.value.outputHashHex, spentBy: obs.value.by, ...(obs.value.spendingTxId === undefined ? {} : { spendingTxId: obs.value.spendingTxId }), confirmations: obs.value.confirmations ?? 0 },
+          now(),
+        );
+        record = settled.record;
+        if (settled.note !== '') notes.push(settled.note);
+      } else if (record.stage === 'SETTLED' && record.settlementEvidence?.kind === 'L1_OUTPUT_CLAIMED' && obs.value.kind !== 'SPENT') {
+        const settled = confirmSettlement(record, { kind: 'L1_OUTPUT_CLAIMED', outputHashHex: record.l1OutputHashHex!, spentBy: 'UNSPENT', confirmations: 0 }, now());
+        record = settled.record;
+        notes.push(settled.note);
+      }
+    } else {
+      notes.push(`L1 output not read (${obs.error}).`);
+    }
+  }
+
+  let escrow: CrossLayerEscrowState | undefined;
+  if (record.l2EscrowComponent !== undefined) {
+    const read = await attempt(() => ports.l2Chain.readEscrow(record.l2EscrowComponent!));
+    if (read.ok) {
+      escrow = read.value;
+      const applied = await applyL2EscrowObservation(record, escrow, now());
+      record = applied.record;
+      if (applied.note !== '') notes.push(applied.note);
+      if (escrow.status === 'Claimed' && ports.witnesses !== undefined) await ports.witnesses.remember(escrow);
+    } else {
+      notes.push(`L2 escrow not read (${read.error}); nothing was concluded from its absence.`);
+    }
+  }
+
+  // L2 settlement for the party that receives TARI: its own claim, committed, on this escrow.
+  if (receivesL2(record) && record.l2ClaimTxId !== undefined && escrow !== undefined && record.stage !== 'SETTLED') {
+    const status = await attempt(() => ports.l2Chain.transactionStatus(record.l2ClaimTxId!));
+    if (status.ok) {
+      const settled = confirmSettlement(
+        record,
+        { kind: 'L2_ESCROW_CLAIMED', escrowComponent: escrow.component, escrowStatus: escrow.status, escrowClaimantPublicKeyHex: escrow.claimantPublicKeyHex, claimTxId: record.l2ClaimTxId, claimTxStatus: status.value },
+        now(),
+      );
+      record = settled.record;
+      if (settled.note !== '') notes.push(settled.note);
+    }
+  }
+
+  // Resolve an in-flight submission from chain evidence.
+  if (record.pending !== undefined) {
+    const resolved = await resolvePending(record, escrow, ports);
+    if (resolved !== record) {
+      record = resolved;
+      notes.push('An earlier submission was resolved from chain state.');
+    }
+  }
+
+  if (record !== input) await ports.store.save(record);
+  return { record, position, notes, ...(escrow === undefined ? {} : { escrow }) };
+}
+
+/** Clears `pending` only when the chain shows what happened to it. */
+async function resolvePending(record: CrossLayerSwapRecord, escrow: CrossLayerEscrowState | undefined, ports: ExecutorPorts): Promise<CrossLayerSwapRecord> {
+  const p = record.pending!;
+  const clear = (r: CrossLayerSwapRecord): CrossLayerSwapRecord => {
+    const { pending: _p, ...rest } = r;
+    void _p;
+    return { ...rest, updatedAtUnixMs: (ports.now ?? Date.now)() } as CrossLayerSwapRecord;
+  };
+  if (p.action === 'CLAIM_L2' && escrow?.status === 'Claimed') return clear(record);
+  if (p.action === 'REFUND_L2' && escrow?.status === 'Refunded') return clear(record);
+  if (p.action === 'FUND_L2' && record.l2EscrowComponent !== undefined) return clear(record);
+  if ((p.action === 'CLAIM_L1' || p.action === 'REFUND_L1') && (record.stage === 'L1_REFUNDED' || record.stage === 'SETTLED')) return clear(record);
+  if (p.action === 'FUND_L1' && record.l1OutputHashHex !== undefined) return clear(record);
+  // An L2 request the wallet reports as rejected or never submitted can be cleared.
+  const txId = p.action === 'CLAIM_L2' ? record.l2ClaimTxId : p.action === 'REFUND_L2' ? record.refundTxId : p.action === 'FUND_L2' ? record.l2FundingTxId : undefined;
+  if (txId !== undefined && L2_ACTIONS.includes(p.action)) {
+    const status = await attempt(() => ports.l2Chain.transactionStatus(txId));
+    if (status.ok && status.value === 'REJECTED') return clear(record);
+  }
+  return record;
+}
+
+export type ExecutionResult =
+  | { readonly executed: true; readonly action: ExecutableAction; readonly record: CrossLayerSwapRecord; readonly transactionId?: string; readonly awaitingApproval?: string; readonly review: readonly string[] }
+  | { readonly executed: false; readonly record: CrossLayerSwapRecord; readonly reason: string; readonly assessment?: SwapAssessment; readonly needs?: 'L1_COMPANION' | 'L2_WALLET' | 'SECRET_CUSTODY' | 'CHAIN_READ' };
+
+/**
+ * Executes exactly the action the user approved, if — after a fresh read — it is still the safe
+ * one. Anything else is refused with the reason.
+ */
+export async function executeAction(input: CrossLayerSwapRecord, approved: ExecutableAction, ports: ExecutorPorts): Promise<ExecutionResult> {
+  const now = ports.now ?? Date.now;
+  const fresh = await refreshSwap(input, ports);
+  let record = fresh.record;
+  const assessment = assessSwap(record, fresh.position);
+
+  // A spend whose earlier submission is still in flight is RESUMED by request id, never re-created.
+  if (record.pending !== undefined) {
+    if (record.pending.action !== approved) {
+      return { executed: false, record, assessment, reason: `A ${record.pending.action} submission is still in flight. It must be resolved before anything else is done.` };
+    }
+    if (L2_ACTIONS.includes(approved) && record.pending.requestId !== undefined && ports.l2Wallet !== undefined) {
+      const resumed = await attempt(() => ports.l2Wallet!.resume(record.pending!.requestId!));
+      if (!resumed.ok) return { executed: false, record, reason: `The wallet could not be asked about request ${record.pending.requestId}: ${resumed.error}. Nothing was resubmitted.` };
+      return finishL2(record, approved, resumed.value, [], ports);
+    }
+    if (!SPENDS.includes(approved)) {
+      return { executed: false, record, assessment, needs: 'CHAIN_READ', reason: 'A funding submission was interrupted without a transaction id. Funding again could create a second escrow, so it is not retried: find the first one on chain.' };
+    }
+    // A spend without a request id: safe to ask again only because the fresh read shows the
+    // escrow/output still unspent (otherwise refreshSwap would have cleared or advanced it).
+  }
+
+  if (assessment.action !== approved) {
+    return {
+      executed: false,
+      record,
+      assessment,
+      ...(assessment.action === 'NEEDS_CHAIN_READ' ? { needs: 'CHAIN_READ' as const } : {}),
+      reason: `${approved} is not the safe action now (it is ${assessment.action}): ${assessment.reason}`,
+    };
+  }
+
+  const markPending = async (requestId?: string): Promise<void> => {
+    record = { ...record, pending: { action: approved, startedAtUnixMs: now(), ...(requestId === undefined ? {} : { requestId }) }, updatedAtUnixMs: now() };
+    await ports.store.save(record);
+  };
+
+  switch (approved) {
+    case 'FUND_L2':
+    case 'CLAIM_L2':
+    case 'REFUND_L2': {
+      if (ports.l2Wallet === undefined) return { executed: false, record, needs: 'L2_WALLET', reason: 'Connect your L2 wallet: every L2 step is signed there.' };
+      const epoch = fresh.position.l2CurrentEpoch;
+      if (epoch === undefined) return { executed: false, record, needs: 'CHAIN_READ', reason: 'The current L2 epoch could not be read, so the deadline cannot be checked.' };
+      let call: EscrowCall;
+      try {
+        call = await buildL2Call(record, approved, epoch, fresh, ports);
+      } catch (e) {
+        return { executed: false, record, reason: (e as Error).message, ...(approved === 'CLAIM_L2' && ports.custody === undefined ? { needs: 'SECRET_CUSTODY' as const } : {}) };
+      }
+      await markPending();
+      const submitted = await attempt(() => ports.l2Wallet!.submitEscrowCall(call, { swapId: record.swapId, network: record.network }));
+      if (!submitted.ok) {
+        // Ambiguous: the wallet may have broadcast it. Recorded as UNKNOWN; the next refresh decides.
+        record = markSwapUnknown(record, `The ${approved} request`, now());
+        await ports.store.save(record);
+        return { executed: false, record, reason: `The wallet call failed ambiguously (${submitted.error}). Recorded as UNKNOWN; read the chain before trying again.` };
+      }
+      return finishL2(record, approved, submitted.value, call.review, ports);
+    }
+    case 'FUND_L1':
+    case 'CLAIM_L1':
+    case 'REFUND_L1':
+      if (ports.l1 === undefined || ports.l1Execute === undefined) {
+        return { executed: false, record, needs: 'L1_COMPANION', reason: 'This step is signed by your Minotari L1 wallet. No browser wallet can sign an L1 HTLC today; run it through the local L1 companion (tools/l1-companion).' };
+      }
+      return ports.l1Execute({ record, action: approved, fresh, ports, markPending });
+  }
+}
+
+async function buildL2Call(record: CrossLayerSwapRecord, action: 'FUND_L2' | 'CLAIM_L2' | 'REFUND_L2', epoch: number, fresh: RefreshResult, ports: ExecutorPorts): Promise<EscrowCall> {
+  if (action === 'FUND_L2') {
+    if (record.l2TemplateAddress === undefined) throw new Error('No recorded CrossLayerHtlc template for this network; there is nothing trusted to fund.');
+    if (record.l1OutputHashHex === undefined) throw new Error('The L1 output is not known; the L2 escrow must be bound to it.');
+    const tip = fresh.position.l1TipHeight;
+    if (tip === undefined) throw new Error('The L1 tip could not be read, so the deadlines cannot be re-checked before you commit. Connect the L1 companion.');
+    const window = fundingWindowCheck(record, { l2CurrentEpoch: epoch, l1TipHeight: tip });
+    if (!window.safe) throw new Error(window.reason);
+    return buildEscrowFund({
+      templateAddress: record.l2TemplateAddress,
+      accountAddress: ports.l2Account,
+      resourceAddress: record.l2ResourceAddress,
+      amountRaw: record.l2RawAmount,
+      hashLockHex: record.hashLockHex,
+      claimantPublicKeyHex: record.counterpartyL2PublicKey,
+      ownPublicKeyHex: ports.l2PublicKeyHex,
+      expiresAtEpoch: record.l2ExpiresAtEpoch,
+      counterpartyLeg: record.l1OutputHashHex,
+      currentEpoch: epoch,
+    });
+  }
+  const escrow = fresh.escrow;
+  if (escrow === undefined) throw new Error('The L2 escrow could not be read just now; nothing is built against a remembered state.');
+  if (action === 'REFUND_L2') return buildEscrowRefund({ escrow, accountAddress: ports.l2Account, ownPublicKeyHex: ports.l2PublicKeyHex, currentEpoch: epoch });
+  if (ports.custody === undefined) throw new Error('No secret custody is connected, so the secret for this claim is not available. Your L1 output remains refundable at its height.');
+  const secret = await ports.custody.load(record.swapId, record.hashLockHex);
+  if (secret === undefined) throw new Error('Your secret for this trade is not in custody. Without it the L2 escrow cannot be claimed; both legs remain refundable at their deadlines.');
+  return buildEscrowClaim(
+    {
+      escrow,
+      accountAddress: ports.l2Account,
+      ownPublicKeyHex: ports.l2PublicKeyHex,
+      currentEpoch: epoch,
+      expected: { hashLockHex: record.hashLockHex, amountRaw: record.l2RawAmount, resourceAddress: record.l2ResourceAddress },
+    },
+    secret,
+  );
+}
+
+async function finishL2(record: CrossLayerSwapRecord, action: ExecutableAction, outcome: WalletSubmission, review: readonly string[], ports: ExecutorPorts): Promise<ExecutionResult> {
+  const now = ports.now ?? Date.now;
+  let next = record;
+  if (outcome.status === 'AWAITING_APPROVAL') {
+    next = { ...record, pending: { action, startedAtUnixMs: record.pending?.startedAtUnixMs ?? now(), requestId: outcome.requestId }, updatedAtUnixMs: now() };
+    await ports.store.save(next);
+    return { executed: true, action, record: next, awaitingApproval: outcome.requestId, review };
+  }
+  if (outcome.status === 'DECLINED') {
+    const { pending: _p, ...rest } = record;
+    void _p;
+    next = { ...rest, updatedAtUnixMs: now() } as CrossLayerSwapRecord;
+    await ports.store.save(next);
+    return { executed: false, record: next, reason: `You declined it in the wallet: ${outcome.reason}. Nothing was submitted.` };
+  }
+  if (outcome.status === 'UNKNOWN') {
+    next = markSwapUnknown({ ...record, ...(outcome.requestId === undefined ? {} : { pending: { action, startedAtUnixMs: now(), requestId: outcome.requestId } }) } as CrossLayerSwapRecord, `The ${action} request`, now());
+    await ports.store.save(next);
+    return { executed: false, record: next, reason: `${outcome.reason} Recorded as UNKNOWN; the chain decides what happened.` };
+  }
+  // SUBMITTED: record the id; the stage advances only on chain evidence.
+  const txId = outcome.transactionId;
+  const fields: Partial<CrossLayerSwapRecord> =
+    action === 'FUND_L2' ? { l2FundingTxId: txId, stage: 'L2_FUNDING_SUBMITTED' } : action === 'CLAIM_L2' ? { l2ClaimTxId: txId } : { refundTxId: txId };
+  next = { ...record, ...fields, pending: { action, startedAtUnixMs: record.pending?.startedAtUnixMs ?? now(), ...(outcome.requestId === undefined ? {} : { requestId: outcome.requestId }) }, updatedAtUnixMs: now() } as CrossLayerSwapRecord;
+  await ports.store.save(next);
+  return { executed: true, action, record: next, transactionId: txId, review };
+}
+
+/** The exact operator command for an L1 step when no companion is connected to this page. */
+export function companionCommandFor(action: 'FUND_L1' | 'CLAIM_L1' | 'REFUND_L1', record: CrossLayerSwapRecord): string {
+  const verb = action === 'FUND_L1' ? 'fund' : action === 'CLAIM_L1' ? 'claim' : 'refund';
+  const extra = action === 'FUND_L1' ? ' --l2-epoch <current L2 epoch>' : action === 'CLAIM_L1' ? ` --escrow-state escrow-${record.swapId}.json` : '';
+  return `node tools/l1-companion/cli.mjs ${verb} --record shadowswap-${record.swapId}.json --wallet-grpc 127.0.0.1:18143 --base-node-grpc 127.0.0.1:18142 --network ${timingNetworkFor(record.network) ?? record.network}${extra} --yes`;
+}
+
+/** Re-export so the web and the companion name actions identically. */
+export type { SwapAction };

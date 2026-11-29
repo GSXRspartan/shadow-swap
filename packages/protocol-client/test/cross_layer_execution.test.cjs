@@ -1,0 +1,543 @@
+/**
+ * Cross-layer execution, end to end, against a deterministic two-chain simulator.
+ *
+ * The simulator mirrors the two real contracts closely enough to make the executor prove things:
+ *   L2  CrossLayerHtlc: claim only by the named key, before expiry, with SHA-256(preimage) ==
+ *       lock, which stores the preimage; refund only by the funder at/after expiry; settle once.
+ *       A REFUSED claim still puts its preimage in the transaction body (as on a real chain), so
+ *       a premature claim is observable as a disclosure.
+ *   L1  Minotari SHA HTLC: claim by the destination with the preimage (no height condition),
+ *       refund by the sender at/after the height, one spend wins; outputs can be reorganised away.
+ *
+ * Each party runs its own executor with its own wallet, companion and custody, exactly as two
+ * browsers would. Nothing is signed: the "wallet" applies the approved instruction list.
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const pc = require('../dist/index.js');
+
+const sha = (hex) => crypto.createHash('sha256').update(Buffer.from(hex, 'hex')).digest('hex');
+const rnd = (n = 32) => crypto.randomBytes(n).toString('hex');
+const TEMPLATE = 'ab'.repeat(32);
+const RESOURCE = 'resource_' + 'dd'.repeat(32);
+
+class Chain {
+  constructor() {
+    this.epoch = 50;
+    this.tip = 100000;
+    this.escrows = new Map();
+    this.l2txs = new Map();
+    this.l1 = new Map();
+    this.disclosed = new Set();
+    this.l2Outage = false;
+    this.historyPruned = false;
+    this.n = 0;
+  }
+  id(prefix) {
+    this.n += 1;
+    return `${prefix}${String(this.n).padStart(4, '0')}`;
+  }
+  // ---- L2 ----
+  applyL2(call, signerPk, account) {
+    const txId = this.id('l2tx-');
+    const ins = call.instructions;
+    if (call.action === 'FUND_L2') {
+      const f = ins[1];
+      const [, hash, claimant, expires, leg] = f.args;
+      if (f.templateAddress !== TEMPLATE || Number(expires) <= this.epoch || claimant === signerPk) {
+        this.l2txs.set(txId, { status: 'REJECTED' });
+        return txId;
+      }
+      const component = 'component_' + sha(txId).slice(0, 64);
+      this.escrows.set(component, {
+        component, templateAddress: TEMPLATE, resourceAddress: ins[0].resourceAddress, amountRaw: ins[0].amount, balanceRaw: ins[0].amount,
+        hashLockHex: hash, claimantPublicKeyHex: claimant, funderPublicKeyHex: signerPk, expiresAtEpoch: Number(expires), counterpartyLeg: leg, status: 'Funded',
+      });
+      this.l2txs.set(txId, { status: 'COMMITTED', created: component, account });
+      return txId;
+    }
+    const e = this.escrows.get(ins[0].componentAddress);
+    if (call.action === 'CLAIM_L2') {
+      const preimage = ins[0].args[0];
+      this.disclosed.add(preimage); // in the transaction body whatever happens next
+      const ok = e && e.status === 'Funded' && e.claimantPublicKeyHex === signerPk && this.epoch < e.expiresAtEpoch && sha(preimage) === e.hashLockHex;
+      if (ok) {
+        e.status = 'Claimed'; e.revealedPreimageHex = preimage; e.balanceRaw = '0';
+      }
+      this.l2txs.set(txId, { status: ok ? 'COMMITTED' : 'REJECTED', claimArg: preimage, escrow: ins[0].componentAddress });
+      return txId;
+    }
+    const ok = e && e.status === 'Funded' && e.funderPublicKeyHex === signerPk && this.epoch >= e.expiresAtEpoch;
+    if (ok) { e.status = 'Refunded'; e.balanceRaw = '0'; }
+    this.l2txs.set(txId, { status: ok ? 'COMMITTED' : 'REJECTED' });
+    return txId;
+  }
+  // ---- L1 ----
+  send(sender, dest, amount) {
+    const preimage = rnd();
+    const outputHash = rnd();
+    this.l1.set(outputHash, { sender, dest, amount, hash: sha(preimage), refundHeight: this.tip + 720, minedAt: this.tip, present: true, spent: null });
+    return { is_success: true, transaction_id: this.id('l1tx-'), pre_image: preimage, output_hash: outputHash };
+  }
+  claimL1(by, outputHash, preimage) {
+    const o = this.l1.get(outputHash);
+    if (!o || !o.present || o.spent || o.dest !== by || sha(preimage) !== o.hash) return { results: { is_success: false, failure_message: 'script failed' } };
+    const tx = this.id('l1tx-');
+    o.spent = { by: 'CLAIM', tx, at: this.tip };
+    return { results: { is_success: true, transaction_id: tx } };
+  }
+  refundL1(by, outputHash) {
+    const o = this.l1.get(outputHash);
+    if (!o || !o.present || o.spent || o.sender !== by || this.tip < o.refundHeight) return { results: { is_success: false, failure_message: 'refund not yet allowed' } };
+    const tx = this.id('l1tx-');
+    o.spent = { by: 'REFUND', tx, at: this.tip };
+    return { results: { is_success: true, transaction_id: tx } };
+  }
+  observe(outputHash) {
+    const o = this.l1.get(outputHash);
+    if (!o || !o.present) return { kind: 'ABSENT' };
+    if (o.spent) return { kind: 'SPENT', outputHashHex: outputHash, by: o.spent.by, spendingTxId: o.spent.tx, confirmations: this.tip - o.spent.at + 1 };
+    return { kind: 'OUTPUT', outputHashHex: outputHash, microAmount: o.amount, hashLockHex: o.hash, confirmations: this.tip - o.minedAt + 1, scriptRefundHeight: o.refundHeight };
+  }
+  mine(blocks, epochs = 0) { this.tip += blocks; this.epoch += epochs; }
+}
+
+/** One party: its own wallet (with approval requests), companion, custody and store. */
+function party(chain, name, opts = {}) {
+  const key = rnd();
+  const account = 'component_' + sha(name + key).slice(0, 64);
+  const requests = new Map();
+  const saved = [];
+  const custody = new Map();
+  const cacheStore = new Map();
+  const counters = { created: 0, l1Sends: 0 };
+  const self = {
+    name, key, account, l1Address: `tari1${name}`, saved, custody, counters, requests,
+    autoApprove: opts.autoApprove ?? true,
+    approveAll() { for (const r of requests.values()) if (r.state === 'PENDING') { r.state = 'DONE'; r.txId = chain.applyL2(r.call, key, account); } },
+    ports: null,
+  };
+  const wallet = {
+    async submitEscrowCall(call) {
+      counters.created += 1;
+      const requestId = `req-${name}-${counters.created}`;
+      requests.set(requestId, { call, state: 'PENDING' });
+      if (opts.walletThrows) throw new Error('transport reset');
+      if (!self.autoApprove) return { status: 'AWAITING_APPROVAL', requestId };
+      self.approveAll();
+      return { status: 'SUBMITTED', transactionId: requests.get(requestId).txId, requestId };
+    },
+    async resume(requestId) {
+      const r = requests.get(requestId);
+      if (r === undefined) return { status: 'UNKNOWN', reason: 'no such request' };
+      return r.state === 'PENDING' ? { status: 'AWAITING_APPROVAL', requestId } : { status: 'SUBMITTED', transactionId: r.txId, requestId };
+    },
+  };
+  const l2Chain = {
+    async currentEpoch() { return chain.epoch; },
+    async readEscrow(c) { if (chain.l2Outage) throw new Error('indexer unreachable'); const e = chain.escrows.get(c); if (!e) throw new Error('no such escrow'); return { ...e }; },
+    async escrowCreatedBy(tx) { return chain.l2txs.get(tx)?.created; },
+    async transactionStatus(tx) { return chain.l2txs.get(tx)?.status ?? 'NOT_FOUND'; },
+    async claimArgumentOf(c) { if (chain.historyPruned) return undefined; for (const t of chain.l2txs.values()) if (t.escrow === c && t.status === 'COMMITTED') return t.claimArg; return undefined; },
+  };
+  const l1 = {
+    async tipHeight() { return chain.tip; },
+    async observeOutput(h) { return chain.observe(h); },
+    async sendShaAtomicSwap(req) { counters.l1Sends += 1; return chain.send(self.l1Address, req.address, req.amountMicroRaw); },
+    async claimShaAtomicSwap(req) { return chain.claimL1(self.l1Address, req.outputHashHex, req.preImageHex); },
+    async claimHtlcRefund(req) { return chain.refundL1(self.l1Address, req.outputHashHex); },
+  };
+  self.ports = {
+    l2Chain, l2Wallet: wallet, l1, store: { async save(r) { saved.push(pc.serializeSwap(r)); } },
+    custody: opts.noCustody ? undefined : { async store(id, h, p) { custody.set(`${id}:${h}`, p); }, async load(id, h) { return custody.get(`${id}:${h}`); } },
+    witnesses: new pc.RevealedWitnessCache({ getItem: (k) => cacheStore.get(k) ?? null, setItem: (k, v) => cacheStore.set(k, v) }, 'esmeralda'),
+    l2Account: account, l2PublicKeyHex: key, l1FeePerGramRaw: '5', now: () => 1_000, l1Execute: pc.executeL1Step,
+  };
+  return self;
+}
+
+function records(direction, user, maker) {
+  const base = {
+    swapId: 'trade-1', direction, network: 'esmeralda@v049', stage: 'QUOTED', hashLockHex: '', l2ResourceAddress: RESOURCE,
+    l2RawAmount: '1000000', l1MicroAmount: '2000000', l2ExpiresAtEpoch: 0, l1RefundHeight: 0, l2TemplateAddress: TEMPLATE, updatedAtUnixMs: 1,
+  };
+  return {
+    user: { ...base, role: 'USER', l2Account: user.account, l1Address: user.l1Address, counterpartyL2PublicKey: maker.key, counterpartyL1Address: maker.l1Address, ownL2PublicKey: user.key },
+    maker: { ...base, role: 'MAKER', l2Account: maker.account, l1Address: maker.l1Address, counterpartyL2PublicKey: user.key, counterpartyL1Address: user.l1Address, ownL2PublicKey: maker.key },
+  };
+}
+
+/** The L2 funder learns the public terms of the L1 leg (invitation), then verifies them on chain. */
+function shareL1Terms(from, to) {
+  return { ...to, hashLockHex: from.hashLockHex, l1OutputHashHex: from.l1OutputHashHex, l1RefundHeight: from.l1RefundHeight, l2ExpiresAtEpoch: from.l2ExpiresAtEpoch, stage: 'L1_FUNDING_SUBMITTED' };
+}
+
+async function step(p, rec, action) {
+  const r = await pc.executeAction(rec, action, p.ports);
+  assert.equal(r.executed, true, `${p.name} ${action}: ${r.reason ?? ''}`);
+  return r.record;
+}
+
+const refresh = async (p, rec) => (await pc.refreshSwap(rec, p.ports)).record;
+
+test('XTM -> TARI completes through both wallets, and each side settles only on its own claim', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L1_TO_L2', user, maker);
+
+  // The user (L1 funder) funds L1; the secret goes straight into custody, never the record.
+  u = await step(user, u, 'FUND_L1');
+  assert.equal(u.stage, 'L1_FUNDING_SUBMITTED');
+  assert.equal(user.custody.size, 1);
+  assert.ok(!user.saved.some((j) => j.includes([...user.custody.values()][0])), 'the secret never reaches the swap store');
+
+  m = shareL1Terms(u, m);
+  chain.mine(8); // the mining block is the first confirmation: 9 in total
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'L1_FUNDING_SUBMITTED', '9 confirmations is below the policy');
+  chain.mine(1);
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'L1_FUNDED');
+
+  m = await step(maker, m, 'FUND_L2');
+  m = await refresh(maker, m);
+  assert.ok(m.l2EscrowComponent);
+  u = { ...u, l2EscrowComponent: m.l2EscrowComponent };
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'BOTH_FUNDED');
+
+  u = await step(user, u, 'CLAIM_L2');
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'SETTLED', 'the user settles on its own committed claim of this escrow');
+  assert.equal(u.settlementEvidence.kind, 'L2_ESCROW_CLAIMED');
+  assert.equal(u.pending, undefined);
+
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'PREIMAGE_REVEALED');
+  m = await step(maker, m, 'CLAIM_L1');
+  m = await refresh(maker, m);
+  assert.notEqual(m.stage, 'SETTLED', 'an L1 claim is not settled at 1 confirmation');
+  chain.mine(10);
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'SETTLED');
+  assert.equal(m.settlementEvidence.kind, 'L1_OUTPUT_CLAIMED');
+});
+
+test('TARI -> XTM completes, recovering the revealed secret through an indexer outage and pruned history', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  u = await step(user, u, 'FUND_L2');
+  u = await refresh(user, u);
+  m = { ...m, l2EscrowComponent: u.l2EscrowComponent };
+  m = await refresh(maker, m);
+  m = await step(maker, m, 'CLAIM_L2');
+
+  // The user observes the reveal once (cached), then the indexer goes down and history is pruned.
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'PREIMAGE_REVEALED');
+  chain.l2Outage = true;
+  chain.historyPruned = true;
+  u = await step(user, u, 'CLAIM_L1');
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'SETTLED');
+  // During the outage the maker's own settlement cannot be concluded — and is not.
+  m = await refresh(maker, m);
+  assert.notEqual(m.stage, 'SETTLED');
+  chain.l2Outage = false;
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'SETTLED');
+});
+
+test('maker disappears after the user funds L1: the user refunds L1 at its height (no trap)', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u } = records('L1_TO_L2', user, maker);
+  u = await step(user, u, 'FUND_L1');
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDED');
+  const early = await pc.executeAction(u, 'REFUND_L1', user.ports);
+  assert.equal(early.executed, false);
+  chain.mine(720, 20);
+  u = await step(user, u, 'REFUND_L1');
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_REFUNDED');
+  assert.equal(pc.nextAction(u, { l2CurrentEpoch: chain.epoch, l1TipHeight: chain.tip }).action, 'NOTHING');
+});
+
+test('without an L1 executor wired in (a browser), L1 steps are refused with the companion as the remedy', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  const { user: u } = records('L1_TO_L2', user, maker);
+  const { l1Execute: _drop, ...browserPorts } = user.ports;
+  const r = await pc.executeAction(u, 'FUND_L1', browserPorts);
+  assert.equal(r.executed, false);
+  assert.equal(r.needs, 'L1_COMPANION');
+  assert.equal(user.counters.l1Sends, 0);
+});
+
+test('the secret holder loses its secret: no claim, and BOTH parties still recover their funds', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L1_TO_L2', user, maker);
+  u = await step(user, u, 'FUND_L1');
+  m = shareL1Terms(u, m);
+  chain.mine(10);
+  m = await refresh(maker, m);
+  m = await step(maker, m, 'FUND_L2');
+  m = await refresh(maker, m);
+  u = await refresh(user, { ...u, l2EscrowComponent: m.l2EscrowComponent });
+
+  user.custody.clear(); // browser storage wiped, wallet restarted, whatever: the secret is gone
+  const claim = await pc.executeAction(u, 'CLAIM_L2', user.ports);
+  assert.equal(claim.executed, false);
+  assert.match(claim.reason, /refundable/);
+  assert.equal(chain.disclosed.size, 0, 'nothing was revealed');
+
+  chain.mine(0, m.l2ExpiresAtEpoch - chain.epoch);
+  m = await step(maker, m, 'REFUND_L2');
+  m = await refresh(maker, m);
+  assert.equal(m.stage, 'L2_REFUNDED');
+  chain.mine(720);
+  u = await refresh(user, u);
+  u = await step(user, u, 'REFUND_L1');
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_REFUNDED');
+});
+
+test('a claim too close to L2 expiry is never sent, so the secret is never disclosed without the escrow', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L1_TO_L2', user, maker);
+  u = await step(user, u, 'FUND_L1');
+  m = shareL1Terms(u, m);
+  chain.mine(10);
+  m = await refresh(maker, m);
+  m = await step(maker, m, 'FUND_L2');
+  m = await refresh(maker, m);
+  u = await refresh(user, { ...u, l2EscrowComponent: m.l2EscrowComponent });
+  chain.mine(0, m.l2ExpiresAtEpoch - chain.epoch - 1); // one epoch before expiry
+  const r = await pc.executeAction(u, 'CLAIM_L2', user.ports);
+  assert.equal(r.executed, false);
+  assert.equal(chain.disclosed.size, 0);
+  assert.equal(user.counters.created, 0, 'the wallet was never even asked');
+});
+
+test('duplicate clicks and reloads resume the same wallet request instead of creating another', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user', { autoApprove: false });
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+
+  const first = await pc.executeAction(u, 'FUND_L2', user.ports);
+  assert.equal(first.executed, true);
+  assert.ok(first.awaitingApproval);
+  // Reload: restore from storage, click again.
+  const restored = pc.restoreSwap(user.saved.at(-1), { network: u.network, l2Account: u.l2Account });
+  const second = await pc.executeAction(restored, 'FUND_L2', user.ports);
+  assert.equal(second.awaitingApproval, first.awaitingApproval);
+  assert.equal(user.counters.created, 1, 'exactly one wallet request exists');
+  user.approveAll();
+  const third = await pc.executeAction(second.record, 'FUND_L2', user.ports);
+  assert.ok(third.transactionId);
+  assert.equal(user.counters.created, 1);
+  u = await refresh(user, third.record);
+  assert.equal(u.pending, undefined);
+  assert.equal(chain.escrows.size, 1, 'one escrow, not two');
+  // Another action while a different one is pending is refused.
+});
+
+test('an ambiguous funding failure becomes UNKNOWN and is never blindly retried', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user', { walletThrows: true });
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  const r = await pc.executeAction(u, 'FUND_L2', user.ports);
+  assert.equal(r.executed, false);
+  assert.equal(r.record.stage, 'UNKNOWN');
+  const again = await pc.executeAction(r.record, 'FUND_L2', user.ports);
+  assert.equal(again.executed, false);
+  assert.match(again.reason, /could create a second escrow|still in flight|not the safe action/);
+  assert.equal(user.counters.created, 1);
+});
+
+test('a reorganisation of the L1 output before L2 funding stops the L2 funder from committing', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDED');
+  chain.l1.get(u.l1OutputHashHex).present = false; // reorganised away
+  const r = await pc.executeAction(u, 'FUND_L2', user.ports);
+  assert.equal(r.executed, false);
+  assert.equal(r.record.stage, 'L1_FUNDING_SUBMITTED');
+  assert.equal(chain.escrows.size, 0);
+});
+
+test('L1 settlement is withdrawn if a reorganisation takes the claim back', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  u = await step(user, u, 'FUND_L2');
+  u = await refresh(user, u);
+  m = await refresh(maker, { ...m, l2EscrowComponent: u.l2EscrowComponent });
+  m = await step(maker, m, 'CLAIM_L2');
+  u = await refresh(user, u);
+  u = await step(user, u, 'CLAIM_L1');
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'SETTLED');
+  chain.l1.get(u.l1OutputHashHex).spent = null; // the claim is reorganised out
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'PREIMAGE_REVEALED');
+  assert.ok(u.warnings.some((w) => /reorganisation/.test(w)));
+  assert.equal(pc.nextAction(u, { l2CurrentEpoch: chain.epoch, l1TipHeight: chain.tip }).action, 'CLAIM_L1');
+});
+
+test('settlement evidence: wrong ids, unrelated deposits, stale and duplicate observations', () => {
+  const r = {
+    swapId: 's', direction: 'L2_TO_L1', network: 'esmeralda@v049', stage: 'PREIMAGE_REVEALED', role: 'USER', l2Account: 'component_' + 'aa'.repeat(32),
+    l1Address: 'a', counterpartyL2PublicKey: 'bb'.repeat(32), counterpartyL1Address: 'c', hashLockHex: 'cc'.repeat(32), l2ResourceAddress: RESOURCE,
+    l2RawAmount: '1', l1MicroAmount: '1000000', l2ExpiresAtEpoch: 54, l1RefundHeight: 100720, l1OutputHashHex: '11'.repeat(32), l1ClaimTxId: 'mine',
+    l1BaselineMicro: '0', updatedAtUnixMs: 1,
+  };
+  // An unrelated deposit raises the balance, but there is no claim evidence: not settled.
+  assert.equal(pc.reconcileSettlement(r, { l1BalanceMicro: '5000000' }).stage, 'PREIMAGE_REVEALED');
+  const ev = (o = {}) => ({ kind: 'L1_OUTPUT_CLAIMED', outputHashHex: '11'.repeat(32), spentBy: 'CLAIM', spendingTxId: 'mine', confirmations: 10, ...o });
+  assert.equal(pc.confirmSettlement(r, ev({ spendingTxId: 'someone-else' })).outcome, 'REJECTED');
+  assert.equal(pc.confirmSettlement(r, ev({ outputHashHex: '22'.repeat(32) })).outcome, 'REJECTED');
+  assert.equal(pc.confirmSettlement(r, ev({ spentBy: 'REFUND' })).outcome, 'REJECTED');
+  assert.equal(pc.confirmSettlement(r, ev({ confirmations: 9 })).record.stage, 'PREIMAGE_REVEALED');
+  const settled = pc.confirmSettlement(r, ev()).record;
+  assert.equal(settled.stage, 'SETTLED');
+  assert.strictEqual(pc.confirmSettlement(settled, ev()).record, settled, 'a duplicate observation changes nothing');
+  // The L2 side of the same trade belongs to the other party and cannot settle this one.
+  assert.equal(pc.confirmSettlement(r, { kind: 'L2_ESCROW_CLAIMED', escrowComponent: 'x', escrowStatus: 'Claimed', escrowClaimantPublicKeyHex: 'bb', claimTxId: 'mine', claimTxStatus: 'COMMITTED' }).outcome, 'REJECTED');
+  // With evidence attached, the balance cross-check may now also confirm.
+  assert.equal(pc.reconcileSettlement({ ...r, settlementEvidence: { kind: 'L1_OUTPUT_CLAIMED', transactionId: 'mine' } }, { l1BalanceMicro: '1000000' }).stage, 'SETTLED');
+
+  const l2 = { ...r, direction: 'L1_TO_L2', l2EscrowComponent: 'component_' + 'ee'.repeat(32), l2ClaimTxId: 'claim-1', ownL2PublicKey: 'aa'.repeat(32), stage: 'BOTH_FUNDED' };
+  const l2ev = (o = {}) => ({ kind: 'L2_ESCROW_CLAIMED', escrowComponent: l2.l2EscrowComponent, escrowStatus: 'Claimed', escrowClaimantPublicKeyHex: 'aa'.repeat(32), claimTxId: 'claim-1', claimTxStatus: 'COMMITTED', ...o });
+  for (const bad of [{ claimTxId: 'other' }, { escrowStatus: 'Funded' }, { escrowStatus: 'Refunded' }, { claimTxStatus: 'REJECTED' }, { claimTxStatus: 'UNKNOWN' }, { escrowComponent: 'component_' + 'ff'.repeat(32) }, { escrowClaimantPublicKeyHex: 'bb'.repeat(32) }]) {
+    assert.equal(pc.confirmSettlement(l2, l2ev(bad)).outcome, 'REJECTED', JSON.stringify(bad));
+  }
+  assert.equal(pc.confirmSettlement(l2, l2ev()).record.stage, 'SETTLED');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Instruction builders
+// ---------------------------------------------------------------------------------------------
+
+test('escrow calls: exact instructions, and every refusal happens before the secret is used', async () => {
+  const own = 'aa'.repeat(32);
+  const fund = pc.buildEscrowFund({ templateAddress: 'template_' + TEMPLATE, accountAddress: 'component_' + '01'.repeat(32), resourceAddress: RESOURCE, amountRaw: '5', hashLockHex: 'cc'.repeat(32), claimantPublicKeyHex: 'bb'.repeat(32), ownPublicKeyHex: own, expiresAtEpoch: 60, counterpartyLeg: '11'.repeat(32), currentEpoch: 50 });
+  assert.equal(fund.instructions[1].templateAddress, TEMPLATE);
+  assert.deepEqual(fund.instructions[1].argTypes, ['Bucket', 'Hash32', 'PublicKey', 'u64', 'String']);
+  assert.throws(() => pc.buildEscrowFund({ ...{ templateAddress: TEMPLATE, accountAddress: 'component_' + '01'.repeat(32), resourceAddress: RESOURCE, amountRaw: '5', hashLockHex: 'cc'.repeat(32), counterpartyLeg: 'x', currentEpoch: 50, expiresAtEpoch: 60 }, claimantPublicKeyHex: own, ownPublicKeyHex: own }), /counterparty, not you/);
+  assert.throws(() => pc.buildEscrowFund({ templateAddress: TEMPLATE, accountAddress: 'component_' + '01'.repeat(32), resourceAddress: RESOURCE, amountRaw: '5', hashLockHex: 'cc'.repeat(32), claimantPublicKeyHex: 'bb'.repeat(32), ownPublicKeyHex: own, expiresAtEpoch: 52, counterpartyLeg: 'x', currentEpoch: 50 }), /no safe epoch/);
+
+  const pre = 'a1'.repeat(32);
+  const escrow = { component: 'component_' + 'ee'.repeat(32), templateAddress: TEMPLATE, resourceAddress: RESOURCE, amountRaw: '5', balanceRaw: '5', hashLockHex: sha(pre), claimantPublicKeyHex: own, funderPublicKeyHex: 'bb'.repeat(32), expiresAtEpoch: 60, counterpartyLeg: 'x', status: 'Funded' };
+  const expected = { hashLockHex: sha(pre), amountRaw: '5', resourceAddress: RESOURCE };
+  const claim = await pc.buildEscrowClaim({ escrow, accountAddress: 'component_' + '01'.repeat(32), ownPublicKeyHex: own, currentEpoch: 50, expected }, pre);
+  assert.ok(!JSON.stringify({ escrow, expected }).includes(pre), 'the secret is never a field of the input');
+  assert.equal(claim.revealsSecret, true);
+  assert.deepEqual(claim.instructions[0].argTypes, ['Bytes']);
+  const refuse = (over, re, secret = pre) => assert.rejects(pc.buildEscrowClaim({ escrow, accountAddress: 'component_' + '01'.repeat(32), ownPublicKeyHex: own, currentEpoch: 50, expected, ...over }, secret), re);
+  await refuse({}, /does not open/, 'b2'.repeat(32));
+  await refuse({ escrow: { ...escrow, claimantPublicKeyHex: 'cc'.repeat(32) } }, /different claimant/);
+  await refuse({ escrow: { ...escrow, status: 'Claimed' } }, /nothing to claim/);
+  await refuse({ currentEpoch: 59 }, /too close/);
+  await refuse({ escrow: { ...escrow, amountRaw: '4', balanceRaw: '4' } }, /agreed asset and amount/);
+
+  assert.throws(() => pc.buildEscrowRefund({ escrow: { ...escrow, funderPublicKeyHex: own }, accountAddress: 'component_' + '01'.repeat(32), ownPublicKeyHex: own, currentEpoch: 59 }), /refunds from epoch 60/);
+  assert.throws(() => pc.buildEscrowRefund({ escrow, accountAddress: 'component_' + '01'.repeat(32), ownPublicKeyHex: own, currentEpoch: 60 }), /Only the funder/);
+  const refund = pc.buildEscrowRefund({ escrow: { ...escrow, funderPublicKeyHex: own }, accountAddress: 'component_' + '01'.repeat(32), ownPublicKeyHex: own, currentEpoch: 60 });
+  assert.equal(refund.instructions[0].method, 'refund');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Witness recovery and sealed custody
+// ---------------------------------------------------------------------------------------------
+
+test('witness recovery: durable sources first, every candidate verified, outages tolerated', async () => {
+  const pre = 'c3'.repeat(32);
+  const lock = sha(pre);
+  const p = (source, value) => ({ source, candidate: async () => { if (value instanceof Error) throw value; return value; } });
+  let r = await pc.recoverRevealedWitness(lock, [p('TRANSACTION_BODY', pre), p('ESCROW_STATE', new Error('indexer down')), p('LOCAL_REVEALED_CACHE', 'd4'.repeat(32))]);
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 'TRANSACTION_BODY');
+  assert.deepEqual(r.attempts.map((a) => a.outcome), ['UNREACHABLE', 'MISMATCH', 'VERIFIED']);
+  r = await pc.recoverRevealedWitness(lock, [p('ESCROW_STATE', undefined), p('TRANSACTION_BODY', 'zz')]);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.attempts.map((a) => a.outcome), ['NONE', 'MALFORMED']);
+
+  const store = new Map();
+  const cache = new pc.RevealedWitnessCache({ getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }, 'esmeralda');
+  const escrow = { component: 'component_' + 'ee'.repeat(32), hashLockHex: lock, status: 'Funded', revealedPreimageHex: pre };
+  assert.equal(await cache.remember(escrow), false, 'an unrevealed (still funded) escrow is never cached');
+  assert.equal(await cache.remember({ ...escrow, status: 'Claimed', revealedPreimageHex: 'd4'.repeat(32) }), false, 'a wrong preimage is never cached');
+  assert.equal(await cache.remember({ ...escrow, status: 'Claimed' }), true);
+  assert.equal(await cache.recall(lock), pre);
+  for (const [k, v] of store) store.set(k, v.replace(pre, 'd4'.repeat(32)));
+  assert.equal(await cache.recall(lock), undefined, 'a tampered cache entry is treated as absent');
+});
+
+test('sealed custody: round trip, wrong passphrase, wrong trade, and no plaintext at rest', async () => {
+  const pre = 'e5'.repeat(32);
+  const lock = sha(pre);
+  const binding = { network: 'esmeralda', swapId: 'trade-9', account: 'component_' + 'aa'.repeat(32) };
+  const sealed = await pc.sealSecret({ preimageHex: pre, hashLockHex: lock, binding, passphrase: 'correct horse battery' });
+  assert.ok(!JSON.stringify(sealed).includes(pre));
+  assert.equal(sealed.iterations, pc.SEAL_ITERATIONS);
+  assert.equal(await pc.openSealedSecret(sealed, 'correct horse battery', { ...binding, hashLockHex: lock }), pre);
+  await assert.rejects(pc.openSealedSecret(sealed, 'wrong horse battery!', { ...binding, hashLockHex: lock }), pc.SealedSecretError);
+  await assert.rejects(pc.openSealedSecret(sealed, 'correct horse battery', { ...binding, swapId: 'trade-10', hashLockHex: lock }), pc.SealedSecretError);
+  await assert.rejects(pc.sealSecret({ preimageHex: 'f6'.repeat(32), hashLockHex: lock, binding, passphrase: 'correct horse battery' }), /does not open/);
+  await assert.rejects(pc.sealSecret({ preimageHex: pre, hashLockHex: lock, binding, passphrase: 'short' }), /at least 12/);
+  await assert.rejects(pc.sealSecret({ preimageHex: pre, hashLockHex: lock, binding, passphrase: 'correct horse battery', iterations: 1000 }), /at least/);
+});
+
+test('the 10-confirmation policy fits inside every deadline on both networks, after the worst sync gap', () => {
+  for (const network of ['esmeralda', 'mainnet']) {
+    const b = pc.deadlineBudget(network);
+    assert.equal(b.ok, true, b.problems.join(' '));
+    assert.equal(b.confirmationSeconds, 10 * b.l1BlockSeconds);
+    assert.ok(b.l2Spend.remainingToClaim >= b.l2EpochSeconds, `${network}: at least one whole epoch remains to claim L2`);
+    assert.ok(b.marginSpend.slack > b.confirmationSeconds, `${network}: the claim margin holds the L1 claim to depth with room to spare`);
+    // The pieces add up exactly: nothing is double-counted or left out.
+    assert.equal(b.l2Spend.awaitConfirmations + b.l2Spend.fundL2AndFinalise + b.l2Spend.claimSafety + b.l2Spend.remainingToClaim, b.l2WindowSeconds);
+    assert.equal(b.marginSpend.observeReveal + b.marginSpend.l1ClaimToDepth + b.marginSpend.slack, b.marginSpend.margin);
+  }
+});

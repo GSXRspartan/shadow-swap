@@ -114,8 +114,41 @@ export interface CrossLayerSwapRecord {
    * never removes a refund path.
    */
   readonly warnings?: readonly string[];
+  /**
+   * Write-ahead marker for a submission in flight, saved BEFORE the wallet is asked. A reload or
+   * a second click then resumes or resolves this one instead of creating another. `requestId` is
+   * the wallet's own approval-request id where the wallet has one (L2), so the same request is
+   * resumed rather than re-created.
+   */
+  readonly pending?: {
+    readonly action: 'FUND_L1' | 'FUND_L2' | 'CLAIM_L2' | 'CLAIM_L1' | 'REFUND_L2' | 'REFUND_L1';
+    readonly requestId?: string;
+    readonly startedAtUnixMs: number;
+  };
+  /** This client's own L2 public key (hex), from its account's owner rule — chain data. */
+  readonly ownL2PublicKey?: string;
+  /** The recorded CrossLayerHtlc template the L2 escrow must be an instance of. */
+  readonly l2TemplateAddress?: string;
+  /**
+   * The exact evidence `SETTLED` rests on: this client's own claim transaction, tied to this
+   * trade's escrow or output. A balance increase alone never settles a trade.
+   */
+  readonly settlementEvidence?: {
+    readonly kind: 'L2_ESCROW_CLAIMED' | 'L1_OUTPUT_CLAIMED';
+    readonly transactionId: string;
+    readonly confirmations?: number;
+  };
   readonly updatedAtUnixMs: number;
 }
+
+/**
+ * Whole L2 epochs that must remain before the L2 deadline for the secret holder to submit its
+ * claim. A claim transaction carries the preimage in its body, so a claim that is broadcast and
+ * then FAILS (because it landed in the expiry epoch) has disclosed the secret without taking the
+ * escrow: the counterparty could then claim the L1 output with it AND recover its own L2 escrow.
+ * One clear epoch of margin means a claim is never attempted where that can happen.
+ */
+export const CLAIM_L2_SAFETY_EPOCHS = 1;
 
 export class SwapRecordError extends Error {}
 
@@ -328,7 +361,15 @@ export function nextAction(record: CrossLayerSwapRecord, position: ChainPosition
       return { action: 'WAIT', reason: 'The L2 escrow has been submitted but not confirmed.' };
     case 'BOTH_FUNDED':
       if (isL1Funder) {
-        if (!l2Expired) return { action: 'CLAIM_L2', reason: 'Claim the L2 escrow with your preimage. This publishes the preimage on L2, which is what lets your counterparty take the L1 side.' };
+        if (!l2Expired && position.l2CurrentEpoch + CLAIM_L2_SAFETY_EPOCHS < record.l2ExpiresAtEpoch) {
+          return { action: 'CLAIM_L2', reason: 'Claim the L2 escrow with your preimage. This publishes the preimage on L2, which is what lets your counterparty take the L1 side.' };
+        }
+        if (!l2Expired) {
+          return {
+            action: 'WAIT',
+            reason: `The L2 escrow expires at epoch ${record.l2ExpiresAtEpoch}, too close to claim safely: a claim that lands at expiry fails but still discloses your secret. Do not claim. Your counterparty will recover the L2 escrow, and your L1 output becomes refundable at height ${record.l1RefundHeight}.`,
+          };
+        }
         return l1Refundable
           ? l1FunderRecovery(record, true, `The L2 escrow expired at epoch ${record.l2ExpiresAtEpoch} unclaimed, so this trade will not complete.`)
           : { action: 'WAIT', reason: `The L2 escrow expired at epoch ${record.l2ExpiresAtEpoch}, so it can no longer be claimed and your counterparty will recover it. Your own L1 escrow becomes refundable at height ${record.l1RefundHeight}.` };
@@ -404,6 +445,10 @@ export function reconcileSettlement(
   now = Date.now(),
 ): CrossLayerSwapRecord {
   if (TERMINAL_STAGES.includes(record.stage)) return record;
+  // A balance delta is corroboration, never proof: an unrelated deposit of the same size would
+  // otherwise "settle" a trade whose claim never landed. `confirmSettlement` (swapRecovery.ts)
+  // is the only way to attach the exact claim evidence this requires.
+  if (record.settlementEvidence === undefined) return record;
   const wantsL2 = record.direction === 'L1_TO_L2' ? record.role === 'USER' : record.role === 'MAKER';
   if (wantsL2) {
     if (observed.l2BalanceRaw === undefined || record.l2BaselineRaw === undefined) return record;

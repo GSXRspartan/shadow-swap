@@ -157,17 +157,24 @@ test('claim ordering: the secret holder claims L2 first, and the other side is w
   assert.match(racing.reason, /racing them/);
 });
 
-test('settlement is recorded from a balance delta, not from a transaction id', () => {
+test('settlement needs this trade\'s claim evidence; a balance delta alone never settles it', () => {
+  // Strengthened: a balance rise with no claim evidence is exactly what an unrelated deposit
+  // looks like, so it can no longer settle a trade on its own (see cross_layer_execution).
+  const bare = rec({ role: 'USER', stage: 'PREIMAGE_REVEALED', l1BaselineMicro: '500' });
+  assert.equal(pc.reconcileSettlement(bare, { l1BalanceMicro: '9000500' }).stage, 'PREIMAGE_REVEALED', 'no claim evidence, no settlement');
+  // With the claim evidence attached, the balance delta remains a cross-check.
+  const evidence = { kind: 'L1_OUTPUT_CLAIMED', transactionId: 'tx-claim', confirmations: 10 };
   // In the exit route the USER receives L1 XTM, so their settlement is an L1 balance rise.
-  const user = rec({ role: 'USER', stage: 'PREIMAGE_REVEALED', l1BaselineMicro: '500' });
+  const user = rec({ role: 'USER', stage: 'PREIMAGE_REVEALED', l1BaselineMicro: '500', settlementEvidence: evidence });
   assert.equal(pc.reconcileSettlement(user, { l1BalanceMicro: '500' }).stage, 'PREIMAGE_REVEALED', 'no gain is not settlement');
   assert.equal(pc.reconcileSettlement(user, { l1BalanceMicro: '1000499' }).stage, 'PREIMAGE_REVEALED', 'a short gain is not settlement');
   assert.equal(pc.reconcileSettlement(user, { l1BalanceMicro: '1000500' }).stage, 'SETTLED');
   // Without a baseline there is nothing to compare, so nothing is claimed.
-  assert.equal(pc.reconcileSettlement(rec({ role: 'USER', stage: 'PREIMAGE_REVEALED' }), { l1BalanceMicro: '9999999' }).stage, 'PREIMAGE_REVEALED');
+  assert.equal(pc.reconcileSettlement(rec({ role: 'USER', stage: 'PREIMAGE_REVEALED', settlementEvidence: evidence }), { l1BalanceMicro: '9999999' }).stage, 'PREIMAGE_REVEALED');
 
   // The MAKER receives L2 TARI in that same route.
-  const maker = rec({ role: 'MAKER', stage: 'BOTH_FUNDED', l2BaselineRaw: '0' });
+  const maker = rec({ role: 'MAKER', stage: 'BOTH_FUNDED', l2BaselineRaw: '0', settlementEvidence: { kind: 'L2_ESCROW_CLAIMED', transactionId: 'tx-l2' } });
+  assert.equal(pc.reconcileSettlement(rec({ role: 'MAKER', stage: 'BOTH_FUNDED', l2BaselineRaw: '0' }), { l2BalanceRaw: '1000000' }).stage, 'BOTH_FUNDED');
   assert.equal(pc.reconcileSettlement(maker, { l2BalanceRaw: '1000000' }).stage, 'SETTLED');
   assert.equal(pc.reconcileSettlement(maker, { l2BalanceRaw: '999999' }).stage, 'BOTH_FUNDED');
 });

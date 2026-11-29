@@ -30,7 +30,8 @@
  *      `nextAction` is monotonic in the position, so the extremes bound every possible answer.
  */
 
-import { CHAIN_TIMING, checkProposedTimeouts, l1BlockSeconds, l1RefundWindowSeconds, CLAIM_MARGIN_FRACTION } from './atomicSwap.js';
+import { CHAIN_TIMING, checkProposedTimeouts, deriveTimeouts, l1BlockSeconds, l1RefundWindowSeconds, l2EpochSeconds, CLAIM_MARGIN_FRACTION } from './atomicSwap.js';
+import { MAX_SYNC_GAP_BLOCKS } from './l1Companion.js';
 import type { CrossLayerEscrowState } from './escrowSubstate.js';
 import type { QuoteResult } from './quoteEngine.js';
 import {
@@ -40,6 +41,7 @@ import {
   type CrossLayerSwapRecord,
   type SwapAction,
   type SwapStage,
+  CLAIM_L2_SAFETY_EPOCHS,
 } from './swapLifecycle.js';
 import { bytesToHex, hexToBytes, sha256 } from '../crosschain/secret.js';
 
@@ -228,6 +230,8 @@ export async function applyL2EscrowObservation(
     }
     case 'Refunded': {
       if (record.stage === 'L2_REFUNDED') return unchanged(record);
+      // Both legs refunded: the L1 funder's own outcome (its L1 back) is the one it keeps.
+      if (record.stage === 'L1_REFUNDED' && isL1Funder(record)) return unchanged(record);
       return {
         record: { ...bound, stage: 'L2_REFUNDED', updatedAtUnixMs: now },
         outcome: 'UPDATED',
@@ -247,11 +251,31 @@ export type L1Observation =
       readonly microAmount: string;
       readonly hashLockHex: string;
       readonly confirmations: number;
+      /**
+       * True when the reader could not verify the output's amount (an L1 amount is a commitment;
+       * a counterparty sees it only through a covering minimum value promise). An unverified
+       * amount never lets the L2 funder proceed.
+       */
+      readonly amountUnverified?: boolean;
+      /**
+       * The refund height the output's script ACTUALLY carries. The wallet locks it at its own
+       * last scanned height + 720, so a wallet behind the tip produces an earlier refund than
+       * intended. When present, it replaces the record's estimate.
+       */
+      readonly scriptRefundHeight?: number;
     }
   /** The output is not in the chain the node now follows: never mined, or removed by a reorganisation. */
   | { readonly kind: 'ABSENT' }
   /** The output has been spent; `by` is which script branch the spending input used. */
-  | { readonly kind: 'SPENT'; readonly outputHashHex: string; readonly by: 'CLAIM' | 'REFUND' };
+  | {
+      readonly kind: 'SPENT';
+      readonly outputHashHex: string;
+      readonly by: 'CLAIM' | 'REFUND';
+      /** The spending transaction, when the reader can identify it. */
+      readonly spendingTxId?: string;
+      /** Depth of the spending transaction. */
+      readonly confirmations?: number;
+    };
 
 export function applyL1Observation(
   record: CrossLayerSwapRecord,
@@ -271,6 +295,8 @@ export function applyL1Observation(
     }
     if (observation.by === 'REFUND') {
       if (record.stage === 'L1_REFUNDED') return unchanged(record);
+      // Both legs refunded: the L2 funder's own outcome (its L2 back) is the one it keeps.
+      if (record.stage === 'L2_REFUNDED' && !isL1Funder(record)) return unchanged(record);
       return { record: { ...record, stage: 'L1_REFUNDED', updatedAtUnixMs: now }, outcome: 'UPDATED', note: 'The L1 output was refunded to its funder.' };
     }
     // A claim spend is evidence the counterparty used the preimage; settlement itself is still
@@ -295,6 +321,33 @@ export function applyL1Observation(
   }
 
   // OUTPUT
+  if (observation.scriptRefundHeight !== undefined && observation.scriptRefundHeight !== record.l1RefundHeight) {
+    // The refund height consensus will enforce is the one in the script, so it replaces the
+    // record's estimate before anything else is decided.
+    const h = observation.scriptRefundHeight;
+    if (!Number.isSafeInteger(h) || h <= 0) return { record, outcome: 'REJECTED', note: 'The observed refund height is not a valid block height.' };
+    const next: CrossLayerSwapRecord = { ...record, l1RefundHeight: h, updatedAtUnixMs: now };
+    const corrected =
+      h < record.l1RefundHeight
+        ? withWarning(next, `The L1 output refunds from height ${h}, earlier than the ${record.l1RefundHeight} this trade assumed (the funding wallet was behind the tip). Every deadline check now uses ${h}.`, now)
+        : next;
+    const { scriptRefundHeight: _h, ...rest } = observation;
+    void _h;
+    const after = applyL1Observation(corrected, rest, now);
+    const note = `The L1 output's own refund height is ${h}.`;
+    return after.outcome === 'UNCHANGED' ? { record: corrected, outcome: 'UPDATED', note } : { ...after, note: `${note} ${after.note}` };
+  }
+  if (observation.amountUnverified === true && !isL1Funder(record) && (record.stage === 'QUOTED' || record.stage === 'L1_FUNDING_SUBMITTED' || record.stage === 'UNKNOWN' || record.stage === 'L1_FUNDED')) {
+    const held: CrossLayerSwapRecord =
+      record.stage === 'L1_FUNDING_SUBMITTED' && record.l1OutputHashHex === observation.outputHashHex
+        ? record
+        : { ...record, stage: 'L1_FUNDING_SUBMITTED', l1OutputHashHex: observation.outputHashHex, updatedAtUnixMs: now };
+    return {
+      record: held,
+      outcome: held === record ? 'UNCHANGED' : 'UPDATED',
+      note: 'The L1 output exists, but its amount cannot be verified from the chain (it is a commitment, and no minimum value promise covers the agreed amount). Do not fund the L2 leg against it.',
+    };
+  }
   if (record.stage === 'QUOTED' || record.stage === 'L1_FUNDING_SUBMITTED' || record.stage === 'UNKNOWN') {
     const next = confirmL1Funding(record, observation, required, now);
     if (next.stage === record.stage && next.l1OutputHashHex === record.l1OutputHashHex) return unchanged(record);
@@ -479,4 +532,161 @@ export function checkRequote(reviewed: { readonly netOutRaw: string; readonly mi
   }
   const was = BigInt(reviewed.netOutRaw);
   return { proceed: true, netOutRaw: fresh.breakdown.netOutRaw, worseByRaw: (was > now ? was - now : 0n).toString() };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settlement: tied to this trade's own claim, never to a balance alone
+// ---------------------------------------------------------------------------------------------
+
+export type ClaimEvidence =
+  | {
+      /** A fresh read of this trade's escrow, plus the status of this client's claim transaction. */
+      readonly kind: 'L2_ESCROW_CLAIMED';
+      readonly escrowComponent: string;
+      readonly escrowStatus: 'Funded' | 'Claimed' | 'Refunded';
+      readonly escrowClaimantPublicKeyHex: string;
+      readonly claimTxId: string;
+      readonly claimTxStatus: 'COMMITTED' | 'REJECTED' | 'NOT_FOUND' | 'UNKNOWN';
+    }
+  | {
+      /** A base-node read of this trade's L1 output and the transaction that spent it. */
+      readonly kind: 'L1_OUTPUT_CLAIMED';
+      readonly outputHashHex: string;
+      readonly spentBy: 'CLAIM' | 'REFUND' | 'UNSPENT';
+      readonly spendingTxId?: string;
+      readonly confirmations: number;
+    };
+
+/** True when this client receives the L2 leg (it funded L1 and claims L2). */
+export function receivesL2(record: CrossLayerSwapRecord): boolean {
+  return isL1Funder(record);
+}
+
+/**
+ * Settles a trade only on evidence tied to THIS trade: this client's own recorded claim
+ * transaction, against this trade's escrow or output, final (L2) or past the reorg depth (L1).
+ *
+ * Rejected, and reported, are: a different transaction id, a different escrow or output, a claim
+ * by another key, a rejected or unknown transaction, and a refund spend. An unrelated deposit is
+ * not evidence of anything here and has no way in. An L1 settlement that a reorganisation takes
+ * back below the confirmation depth is reverted.
+ */
+export function confirmSettlement(record: CrossLayerSwapRecord, evidence: ClaimEvidence, now = Date.now()): ObservationResult {
+  const wantsL2 = receivesL2(record);
+  if (evidence.kind === 'L2_ESCROW_CLAIMED') {
+    if (!wantsL2) return { record, outcome: 'REJECTED', note: 'This client receives L1 XTM in this trade; an L2 claim is not its settlement.' };
+    if (record.stage === 'SETTLED') {
+      return record.settlementEvidence?.transactionId === evidence.claimTxId ? unchanged(record) : { record, outcome: 'REJECTED', note: 'Already settled by a different transaction.' };
+    }
+    const problems: string[] = [];
+    if (record.l2ClaimTxId === undefined) problems.push('No claim of yours is recorded for this trade.');
+    else if (evidence.claimTxId !== record.l2ClaimTxId) problems.push(`Transaction ${evidence.claimTxId} is not your recorded claim ${record.l2ClaimTxId}.`);
+    if (record.l2EscrowComponent === undefined || evidence.escrowComponent !== record.l2EscrowComponent) problems.push('That escrow is not this trade\'s escrow.');
+    if (evidence.escrowStatus !== 'Claimed') problems.push(`The escrow reads ${evidence.escrowStatus}, not Claimed.`);
+    if (record.ownL2PublicKey !== undefined && evidence.escrowClaimantPublicKeyHex.toLowerCase() !== record.ownL2PublicKey.toLowerCase()) problems.push('The escrow names a different claimant.');
+    if (evidence.claimTxStatus !== 'COMMITTED') problems.push(`Your claim transaction is ${evidence.claimTxStatus}, not committed.`);
+    if (problems.length > 0) return { record, outcome: 'REJECTED', note: problems.join(' ') };
+    return {
+      record: { ...record, stage: 'SETTLED', settlementEvidence: { kind: 'L2_ESCROW_CLAIMED', transactionId: evidence.claimTxId }, updatedAtUnixMs: now },
+      outcome: 'UPDATED',
+      note: `Settled: your claim ${evidence.claimTxId} of escrow ${evidence.escrowComponent} is committed.`,
+    };
+  }
+
+  // L1
+  if (wantsL2) return { record, outcome: 'REJECTED', note: 'This client receives L2 TARI in this trade; an L1 claim is not its settlement.' };
+  const required = requiredL1Confirmations(record.network);
+  if (required === undefined) return { record, outcome: 'REJECTED', note: `No confirmation policy for ${record.network}.` };
+  const sameOutput = record.l1OutputHashHex !== undefined && evidence.outputHashHex.toLowerCase() === record.l1OutputHashHex.toLowerCase();
+  const ours = record.l1ClaimTxId !== undefined && evidence.spendingTxId === record.l1ClaimTxId;
+  if (record.stage === 'SETTLED' && record.settlementEvidence?.kind === 'L1_OUTPUT_CLAIMED') {
+    if (!sameOutput) return { record, outcome: 'REJECTED', note: 'That read is of a different L1 output.' };
+    const stillOurs = evidence.spentBy === 'CLAIM' && ours;
+    if (stillOurs && evidence.confirmations >= required) {
+      return evidence.confirmations === record.settlementEvidence.confirmations
+        ? unchanged(record)
+        : { record: { ...record, settlementEvidence: { ...record.settlementEvidence, confirmations: evidence.confirmations }, updatedAtUnixMs: now }, outcome: 'UPDATED', note: `${evidence.confirmations} confirmations.` };
+    }
+    // The claim was reorganised away (or fell below the depth): settlement is withdrawn.
+    const { settlementEvidence: _drop, ...rest } = record;
+    void _drop;
+    const reverted = withWarning({ ...rest, stage: 'PREIMAGE_REVEALED', updatedAtUnixMs: now }, 'Your L1 claim was taken back by a chain reorganisation. The trade is no longer settled: claim the L1 output again while it is unspent.', now);
+    return { record: reverted, outcome: 'REORGANISED', note: 'The L1 claim is no longer at the required depth; settlement withdrawn.' };
+  }
+  const problems: string[] = [];
+  if (!sameOutput) problems.push('That is not this trade\'s L1 output.');
+  if (record.l1ClaimTxId === undefined) problems.push('No L1 claim of yours is recorded for this trade.');
+  else if (!ours) problems.push(`The output was spent by ${evidence.spendingTxId ?? 'an unidentified transaction'}, not your claim ${record.l1ClaimTxId}.`);
+  if (evidence.spentBy !== 'CLAIM') problems.push(evidence.spentBy === 'REFUND' ? 'The output was refunded to its funder, not claimed.' : 'The output is not spent yet.');
+  if (problems.length > 0) return { record, outcome: 'REJECTED', note: problems.join(' ') };
+  if (evidence.confirmations < required) {
+    return { record, outcome: 'UNCHANGED', note: `Your L1 claim has ${evidence.confirmations} of ${required} confirmations; not settled until it is past the reorganisation depth.` };
+  }
+  return {
+    record: { ...record, stage: 'SETTLED', settlementEvidence: { kind: 'L1_OUTPUT_CLAIMED', transactionId: evidence.spendingTxId!, confirmations: evidence.confirmations }, updatedAtUnixMs: now },
+    outcome: 'UPDATED',
+    note: `Settled: your L1 claim ${evidence.spendingTxId} has ${evidence.confirmations} confirmations.`,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Deadline budget: does the confirmation policy fit inside every window?
+// ---------------------------------------------------------------------------------------------
+
+export interface DeadlineBudget {
+  readonly network: 'esmeralda' | 'mainnet';
+  readonly l1BlockSeconds: number;
+  readonly l2EpochSeconds: number;
+  /** L1 refund window after the worst allowed funding-wallet sync gap. */
+  readonly l1WindowSeconds: number;
+  /** From L1 funding to the L2 deadline. */
+  readonly l2WindowSeconds: number;
+  readonly confirmationSeconds: number;
+  /** What the L2 window must hold before the secret holder's last safe claim epoch. */
+  readonly l2Spend: { readonly awaitConfirmations: number; readonly fundL2AndFinalise: number; readonly claimSafety: number; readonly remainingToClaim: number };
+  /** What the claim margin (L2 deadline to L1 refund height) must hold for the second claimant. */
+  readonly marginSpend: { readonly margin: number; readonly observeReveal: number; readonly l1ClaimToDepth: number; readonly slack: number };
+  readonly ok: boolean;
+  readonly problems: readonly string[];
+}
+
+/**
+ * Lays every deadline of one trade out on a single time line and checks that the L1
+ * confirmation policy fits in each, in seconds, from consensus timing constants:
+ *
+ *   L2 window  = wait for 10 L1 confirmations + fund L2 and see it final (1 epoch)
+ *                + the claim-safety epoch + at least one epoch left to actually claim in.
+ *   margin     = observe the reveal on L2 (1 epoch) + the L1 claim reaching 10 confirmations,
+ *                with what remains as slack. The funding wallet may be up to MAX_SYNC_GAP_BLOCKS
+ *                behind, which shortens the L1 refund window, so that is subtracted first.
+ */
+export function deadlineBudget(network: 'esmeralda' | 'mainnet'): DeadlineBudget {
+  const timing = CHAIN_TIMING[network];
+  const block = l1BlockSeconds(timing);
+  const epoch = l2EpochSeconds(timing);
+  const confirmationSeconds = CROSS_LAYER_L1_CONFIRMATIONS[network] * block;
+  const derived = deriveTimeouts({ network, l1TipHeight: 0, l2CurrentEpoch: 0 });
+  const l2WindowSeconds = derived.l2ExpiresAtEpoch * epoch;
+  const l1WindowSeconds = l1RefundWindowSeconds(timing) - MAX_SYNC_GAP_BLOCKS * block;
+  const margin = l1WindowSeconds - l2WindowSeconds;
+  const fundL2AndFinalise = epoch;
+  const claimSafety = CLAIM_L2_SAFETY_EPOCHS * epoch;
+  const remainingToClaim = l2WindowSeconds - confirmationSeconds - fundL2AndFinalise - claimSafety;
+  const observeReveal = epoch;
+  const slack = margin - observeReveal - confirmationSeconds;
+  const problems: string[] = [];
+  if (remainingToClaim < epoch) problems.push(`${network}: after confirmations, funding and the safety epoch, ${remainingToClaim}s remain to claim L2 — less than one epoch (${epoch}s).`);
+  if (slack <= 0) problems.push(`${network}: the claim margin (${margin}s, after a ${MAX_SYNC_GAP_BLOCKS}-block sync gap) cannot hold observing the reveal and an L1 claim reaching ${CROSS_LAYER_L1_CONFIRMATIONS[network]} confirmations.`);
+  return {
+    network,
+    l1BlockSeconds: block,
+    l2EpochSeconds: epoch,
+    l1WindowSeconds,
+    l2WindowSeconds,
+    confirmationSeconds,
+    l2Spend: { awaitConfirmations: confirmationSeconds, fundL2AndFinalise, claimSafety, remainingToClaim },
+    marginSpend: { margin, observeReveal, l1ClaimToDepth: confirmationSeconds, slack },
+    ok: problems.length === 0,
+    problems,
+  };
 }
