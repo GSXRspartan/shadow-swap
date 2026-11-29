@@ -43,9 +43,31 @@
  */
 
 import { CONNECT_ALLOWED_ORIGINS as CONNECT_ALLOWED_ORIGINS_TABLE } from './networks.js';
+import { DEFAULT_WALLET_DAPP_ORIGIN, walletOriginsFrom } from './walletTransport.js';
 
-/** The wallet dApp frame origin, pinned exactly. Never a wildcard. */
-export const WALLET_DAPP_ORIGIN = 'https://universe.tari.mw';
+/** The wallet dApp frame origin shipped by default, pinned exactly. Never a wildcard. */
+export const WALLET_DAPP_ORIGIN = DEFAULT_WALLET_DAPP_ORIGIN;
+
+/**
+ * Every wallet origin this deployment trusts to frame the app and to serve its connector.
+ *
+ * The default plus `VITE_WALLET_DAPP_ORIGINS` (whitespace- or comma-separated), each validated
+ * by `parseWalletOrigin` to be an exact https origin — no wildcard, no path, no credentials. The
+ * operator who takes over hosting the Web Universe wallet adds their own origin here, and the
+ * CSP, the meta policy and the connector loader all follow from this one list.
+ *
+ * Read from the process environment because this module is consumed at BUILD time (by
+ * `scripts/write-deployment-headers.mjs`) and by the test suite. The browser never evaluates it:
+ * a CSP is a response header.
+ */
+export const WALLET_DAPP_ORIGINS: readonly string[] = walletOriginsFrom(configuredWalletOrigins()).origins;
+
+/** The build-time setting, read without assuming a Node or a browser global exists. */
+function configuredWalletOrigins(): string | undefined {
+  const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
+  const value = proc?.env?.VITE_WALLET_DAPP_ORIGINS;
+  return typeof value === 'string' ? value : undefined;
+}
 
 /**
  * Origins the app is allowed to connect to, derived from the network table.
@@ -74,7 +96,7 @@ export const CONTENT_SECURITY_POLICY = [
   // the official decoder (`@tari-project/ootle-wasm-bor`, pinned 0.49.2) is WebAssembly,
   // loaded from this origin as a hashed build asset (src/wasm/ootleWasmBor.browser.ts).
   // `'unsafe-eval'` remains absent and is asserted absent by the deployment suite.
-  `script-src 'self' 'wasm-unsafe-eval' ${WALLET_DAPP_ORIGIN}`,
+  `script-src 'self' 'wasm-unsafe-eval' ${WALLET_DAPP_ORIGINS.join(' ')}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: https:",
   `connect-src 'self' ${CONNECT_ALLOWED_ORIGINS.join(' ')}`,
@@ -82,7 +104,7 @@ export const CONTENT_SECURITY_POLICY = [
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'none'",
-  `frame-ancestors 'self' ${WALLET_DAPP_ORIGIN}`,
+  `frame-ancestors 'self' ${WALLET_DAPP_ORIGINS.join(' ')}`,
   'upgrade-insecure-requests',
 ].join('; ');
 
@@ -209,4 +231,19 @@ export function renderRedirectsFile(): string {
     '/*  /index.html  200',
     '',
   ].join('\n');
+}
+
+/**
+ * The `<meta http-equiv="Content-Security-Policy">` content for the built `index.html`.
+ *
+ * A meta policy cannot carry `frame-ancestors` (browsers ignore it there), so it is omitted —
+ * the response header above is the clickjacking control. Everything else must match, because
+ * the browser enforces the INTERSECTION of the two: a wallet origin missing from the meta
+ * policy would block that wallet's connector even though the header allows it.
+ */
+export function metaContentSecurityPolicy(): string {
+  return CONTENT_SECURITY_POLICY.split('; ')
+    .filter((directive) => !directive.startsWith('frame-ancestors'))
+    .join('; ')
+    .concat(';');
 }

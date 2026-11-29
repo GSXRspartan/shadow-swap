@@ -44,7 +44,8 @@
     "src/components/SupportDevelopmentPanel.tsx",
     "src/pages/SupportPage.tsx",
     "src/components/ProtocolMark.tsx",
-    "src/components/TransactionState.tsx"
+    "src/components/TransactionState.tsx",
+    "src/lib/walletTransport.ts"
   ],
   "exclude": ["src/services/envSource.ts"]
 }

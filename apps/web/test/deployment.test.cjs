@@ -179,34 +179,39 @@ test('csp: the meta tag and the response header name the SAME script origins', (
   assert.deepEqual(sourcesOf(builtMeta[1]), sourcesOf(built.CONTENT_SECURITY_POLICY));
 });
 
-test('the wallet connector is included unconditionally, as the official model requires', () => {
-  // The published integration model says to include it always: it is what makes
-  // the wallet reachable when the dApp is embedded in Tari Universe, and it
-  // stands aside when an extension already owns `window.tari` in a tab.
+test('the wallet connector is loaded only inside a trusted wallet frame, and from that frame', () => {
+  // SUPERSEDES "included unconditionally". The published integration model says to include the
+  // connector on every page, and this app did — with a hard
+  // `<script src="https://universe.tari.mw/tari-connector.js">`. That made a third-party host an
+  // unconditional runtime dependency of every page load, including the browser-extension
+  // placement where the connector does nothing, on a host whose operator has announced it is
+  // retiring after 2027-01-01.
   //
-  // Two things are therefore wrong and both are checked here:
-  //   - the script tag being ABSENT, which makes the embedded placement unable
-  //     to connect at all;
-  //   - the tag being CONDITIONAL (behind a wallet check, a user agent test, or
-  //     a runtime branch), which is the wallet-detection the documentation
-  //     forbids and would race the provider's own initialisation.
+  // The replacement is STRICTLY NARROWER, not weaker: `lib/walletTransport.ts` loads the
+  // connector only when the page is framed by an origin this deployment trusts, and from THAT
+  // origin, so a self-hosted wallet serves its own and `universe.tari.mw` leaves the dependency
+  // graph. Wallet DETECTION is still forbidden — the decision is made from the embedder's
+  // origin, which the browser reports, never from a user agent or a `window.tari` probe.
   const html = fs.readFileSync(path.join(appRoot, 'index.html'), 'utf8');
-  const tags = html.match(/<script\b[^>]*>/g) ?? [];
-  const connectors = tags.filter((tag) => tag.includes('universe.tari.mw/tari-connector.js'));
-
-  assert.equal(connectors.length, 1, 'the connector must be included exactly once');
-  const [connector] = connectors;
-  assert.match(connector, /src="https:\/\/universe\.tari\.mw\/tari-connector\.js"/, 'the connector origin must be exact, not interpolated');
-  assert.equal(/async|defer/.test(connector), false, 'the connector must not be deferred; it publishes the provider on script load');
-  assert.equal(/type="module"/.test(connector), false, 'the connector is a classic script');
-  // No `data-tari-*` / `id` gate or inline conditional wrapper.
-  assert.equal(/<script[^>]*\bif\b/i.test(connector), false, 'the connector tag must be unconditional');
-  assert.equal(tags.filter((tag) => /if\s*\(/.test(tag)).length, 0, 'no script tag may be wrapped in a wallet-detection conditional');
-
-  // The same must be true of the SHIPPED artifact, not only the source.
   const builtHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
-  const builtConnectors = (builtHtml.match(/<script\b[^>]*>/g) ?? []).filter((tag) => tag.includes('universe.tari.mw/tari-connector.js'));
-  assert.equal(builtConnectors.length, 1, 'the built page must include the connector exactly once');
+  for (const [where, page] of [['source', html], ['built', builtHtml]]) {
+    const withoutComments = page.replace(/<!--[\s\S]*?-->/g, '');
+    const external = [...withoutComments.matchAll(/<script\b[^>]*\ssrc="(https?:\/\/[^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(external, [], `${where}: no third-party script may be loaded at page load`);
+  }
+  // The loader exists, and its allowlist is reviewed configuration rather than a runtime input.
+  const transport = fs.readFileSync(path.join(srcRoot, 'lib', 'walletTransport.ts'), 'utf8');
+  assert.match(transport, /export function planWalletTransport/);
+  assert.match(transport, /export function parseWalletOrigin/);
+  // Comments explain the postMessage bridge; the CODE must never read an origin from one.
+  const transportCode = transport
+    .split('\n')
+    .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+    .join('\n');
+  assert.ok(
+    !/location\.search|URLSearchParams|addEventListener\(\s*['"]message['"]|\.data\.origin/.test(transportCode),
+    'a wallet origin must never come from a query parameter or a message',
+  );
 });
 
 test('csp: the meta policy in index.html carries the load-bearing directives', () => {

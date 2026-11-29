@@ -160,7 +160,18 @@
       cannot observe or alter the app's DOM. The exact origin is allowed by the
       `script-src` above; nothing wider is permitted.
     -->
-    <script src="https://universe.tari.mw/tari-connector.js"></script>
+    <!--
+      NO WALLET CONNECTOR IS LOADED HERE.
+
+      A script tag here used to pull tari-connector.js from the hosted wallet origin on every
+      page load — including the browser-extension placement, where it does nothing — making a
+      third-party host an unconditional runtime dependency, on a host whose operator has
+      announced it is retiring after 2027-01-01.
+
+      The connector is now loaded by `src/lib/walletTransport.ts`, only when this page is framed
+      by a wallet origin this deployment trusts, and FROM THAT ORIGIN, so a self-hosted wallet
+      serves its own. If it cannot be loaded, the app still runs and says it has no wallet.
+    -->
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -9,6 +9,22 @@ import './styles/shadow.css';
 // on the first read that needs it, so a pre-v0.48 network never downloads it.
 registerValueCodecLoader(async () => (await import('./wasm/ootleWasmBor.browser.js')).loadOotleWasmBor());
 
+// The wallet bridge, when this page is framed by a wallet origin this deployment trusts. See
+// `lib/walletTransport.ts`: nothing is loaded in a top-level tab (an extension provides the
+// wallet there), nothing is loaded from an untrusted framer, and a connector that fails to load
+// leaves the app running with no wallet rather than blocking it.
+void (async () => {
+  const { embeddingFacts, planWalletTransport, loadWalletConnector, walletOriginsFrom } = await import('./lib/walletTransport.js');
+  const { origins } = walletOriginsFrom(import.meta.env?.VITE_WALLET_DAPP_ORIGINS as string | undefined);
+  if (origins.length === 0) return;
+  const plan = planWalletTransport({ facts: embeddingFacts(), trustedOrigins: origins });
+  if (plan.connectorUrl === undefined) return;
+  // The connector keeps its own allowlist of wallets it will bridge to; give it the same one,
+  // so a self-hosted wallet is trusted by both sides and nothing else is.
+  (window as unknown as { TARI_WALLET_ORIGINS?: readonly string[] }).TARI_WALLET_ORIGINS = origins;
+  await loadWalletConnector(plan, { document });
+})();
+
 const container = document.getElementById('root');
 if (container === null) throw new Error('Root container #root is missing from index.html.');
 
