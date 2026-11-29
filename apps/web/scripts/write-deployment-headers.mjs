@@ -22,6 +22,11 @@ if (!existsSync(compiled)) {
 const require = createRequire(import.meta.url);
 const { renderHeadersFile, renderRedirectsFile, SECURITY_HEADERS, metaContentSecurityPolicy, WALLET_DAPP_ORIGINS } = require(compiled);
 
+// A connector SRI pin that does not parse must stop the build, not be dropped at run time: a
+// deployment that asked for a pinned connector and silently got none is worse than no build.
+const { parseConnectorIntegrity } = require(join(here, '..', 'build-test', 'lib', 'walletTransport.js'));
+parseConnectorIntegrity(process.env.VITE_WALLET_CONNECTOR_INTEGRITY);
+
 // The meta policy in index.html must list the SAME wallet origins as the response header: a
 // browser enforces the intersection of the two, so an origin missing from the meta policy would
 // block that wallet's connector even though the header allows it. index.html ships the default;

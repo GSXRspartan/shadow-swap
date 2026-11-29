@@ -250,6 +250,29 @@ export function transportMismatch(plan: TransportPlan, provider: unknown): strin
  * The failure path matters as much as the success one: a wallet host that has gone away must
  * leave the app running and honest about having no wallet, never hanging on a pending script.
  */
+/**
+ * Validates an optional Subresource Integrity pin for the connector (`VITE_WALLET_CONNECTOR_INTEGRITY`).
+ *
+ * The connector runs in THIS page's origin, so whoever serves it is part of this page's trusted
+ * base for as long as it runs: it can read what the page shows and what the user types into it
+ * (a claim's sealed secret and passphrase included). That is already the trust a user places in
+ * the wallet that signs, so loading it from the wallet's own origin is consistent — but a deployment
+ * that wants the script it reviewed, not whatever the host serves today, pins it here. The browser
+ * then refuses any other bytes (and the wallet host must send CORS headers for the connector).
+ * Unset means no pin; a malformed value is an error, never silently ignored.
+ */
+export function parseConnectorIntegrity(value: string | undefined): string | undefined {
+  const raw = (value ?? '').trim();
+  if (raw === '') return undefined;
+  const parts = raw.split(/\s+/);
+  for (const part of parts) {
+    if (!/^sha(256|384|512)-[A-Za-z0-9+/]+={0,2}$/.test(part)) {
+      throw new WalletOriginError(`"${part}" is not a Subresource Integrity value (sha256-, sha384- or sha512- followed by base64).`);
+    }
+  }
+  return parts.join(' ');
+}
+
 const loadedConnectors = new Set<string>();
 
 export async function loadWalletConnector(

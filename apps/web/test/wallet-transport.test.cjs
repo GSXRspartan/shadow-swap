@@ -259,3 +259,32 @@ test('WalletConnect pairing is off unless configured, and then only from a trust
   assert.equal(wt.transportMismatch(on, { transport: 'walletconnect' }), undefined);
   assert.equal(wt.transportMismatch(on, {}), undefined, 'an extension on the same page is still fine');
 });
+
+test('connector SRI pin: optional, validated, and never silently ignored', () => {
+  assert.equal(wt.parseConnectorIntegrity(undefined), undefined);
+  assert.equal(wt.parseConnectorIntegrity('  '), undefined);
+  const pin = 'sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC';
+  assert.equal(wt.parseConnectorIntegrity(pin), pin);
+  assert.equal(wt.parseConnectorIntegrity(`${pin}  sha512-AAAA`), `${pin} sha512-AAAA`, 'several pins are allowed, normalised');
+  for (const bad of ['sha1-abc', 'md5-abc', 'sha384-', 'sha384 abc', 'oqVuAfXRKap7', 'sha384-abc!', `${pin} nope`]) {
+    assert.throws(() => wt.parseConnectorIntegrity(bad), wt.WalletOriginError, bad);
+  }
+});
+
+test('connector SRI pin reaches the script element, with CORS mode so the browser can check it', async () => {
+  const appended = [];
+  const doc = {
+    createElement: () => {
+      const el = { dataset: {}, listeners: {}, addEventListener(k, f) { this.listeners[k] = f; } };
+      return el;
+    },
+    head: { appendChild(el) { appended.push(el); setImmediate(() => el.listeners.load()); } },
+  };
+  const plan = wt.planWalletTransport({ facts: { framed: true, parentOrigin: SELF_HOSTED }, trustedOrigins: [WALLET, SELF_HOSTED] });
+  const pin = 'sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC';
+  const r = await wt.loadWalletConnector(plan, { document: doc, integrity: pin });
+  assert.equal(r.loaded, true);
+  assert.equal(appended[0].src, `${SELF_HOSTED}/tari-connector.js`, 'from the matched trusted origin, never from the referrer string');
+  assert.equal(appended[0].integrity, pin);
+  assert.equal(appended[0].crossOrigin, 'anonymous');
+});

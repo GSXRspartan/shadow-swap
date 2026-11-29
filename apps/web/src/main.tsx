@@ -14,7 +14,7 @@ registerValueCodecLoader(async () => (await import('./wasm/ootleWasmBor.browser.
 // wallet there), nothing is loaded from an untrusted framer, and a connector that fails to load
 // leaves the app running with no wallet rather than blocking it.
 void (async () => {
-  const { embeddingFacts, planWalletTransport, loadWalletConnector, walletOriginsFrom } = await import('./lib/walletTransport.js');
+  const { embeddingFacts, planWalletTransport, loadWalletConnector, walletOriginsFrom, parseConnectorIntegrity } = await import('./lib/walletTransport.js');
   const { origins } = walletOriginsFrom(import.meta.env?.VITE_WALLET_DAPP_ORIGINS as string | undefined);
   if (origins.length === 0) return;
   // WalletConnect pairing with Sapient for Android is opt-in: the connector must come from an
@@ -34,7 +34,15 @@ void (async () => {
   // The connector keeps its own allowlist of wallets it will bridge to; give it the same one,
   // so a self-hosted wallet is trusted by both sides and nothing else is.
   (window as unknown as { TARI_WALLET_ORIGINS?: readonly string[] }).TARI_WALLET_ORIGINS = origins;
-  await loadWalletConnector(plan, { document });
+  // An optional SRI pin. A malformed pin fails the BUILD (scripts/write-deployment-headers.mjs); if
+  // one reaches here anyway, nothing is loaded — failing closed is the point of a pin.
+  let integrity: string | undefined;
+  try {
+    integrity = parseConnectorIntegrity(import.meta.env?.VITE_WALLET_CONNECTOR_INTEGRITY as string | undefined);
+  } catch {
+    return;
+  }
+  await loadWalletConnector(plan, { document, integrity });
 })();
 
 const container = document.getElementById('root');
