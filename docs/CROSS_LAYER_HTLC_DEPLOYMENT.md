@@ -1,0 +1,147 @@
+# CrossLayerHtlc: reproducible publication package (Esmeralda)
+
+**Status:** prepared, **not published**. Publication spends testnet funds and creates a permanent
+template, so it requires explicit human authorisation (`--submit --i-have-authorisation`).
+
+## 1. Source identity
+
+| Item | Value |
+|---|---|
+| Source | `templates/cross_layer_htlc/src/lib.rs` (this branch) |
+| Template name | `CrossLayerHtlc` |
+| Dependencies | `tari_template_lib`, `tari_template_abi` @ tari-ootle `0b3f364dd0eaff9997b08d722948619981b62ce7` (v0.50.1), resolved by the committed `templates/cross_layer_htlc/Cargo.lock` (`--locked`) |
+| Toolchain | Rust **1.97.1**, `wasm32-unknown-unknown` |
+| Profile | `opt-level = "z"`, `lto = true`, `panic = "abort"`, plus `--config profile.release.strip="symbols"` |
+| Host-path independence | `--remap-path-prefix` for the checkout and `CARGO_HOME` (`tools/build-templates.sh`) |
+
+## 2. Reproducible artifact
+
+```bash
+rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
+TEMPLATE_OUT_DIR=$PWD/artifacts tools/build-templates.sh --check
+```
+
+| Item | Value |
+|---|---|
+| sha256 (stripped, Linux) | `2baf5ec74e4c079806ee2b1a11bc5ba0f98af80d10eb4bfe9f3b0c1d4ada88eb` |
+| Size | 138,670 bytes |
+| Manifest | `templates/WASM_SHA256SUMS.v0501.linux` |
+| Reproduced | byte-identical across two fresh builds (`tools/build-templates.sh --write` then `--check`) and from a second checkout path (2026-11-29) |
+
+**Why a new manifest.** The committed `templates/WASM_SHA256SUMS.v0501` did not reproduce in any
+second environment (audit P7-M1). Its build also did not strip custom sections, and the engine's
+**publication** path refuses any custom section except `tari_tdef`
+(`engine/src/wasm/module.rs`, `reject_disallowed_custom_sections`). This was observed directly:
+the unstripped artifact fails admission with `DisallowedCustomSection { name: "name" }`.
+`tools/build-templates.sh` now strips, as upstream's own template compiler does, and checks
+against the Linux manifest. The old manifest is kept unchanged for provenance.
+
+## 3. ABI (from the engine's own definition of the artifact; test p01)
+
+```
+fund               function (asset: Bucket, hash_lock: Hash32, claimant: RistrettoPublicKeyBytes, expires_at_epoch: u64, counterparty_leg: String) -> Component<CrossLayerHtlc>
+claim              method   (preimage: Vec<u8>) -> Bucket
+refund             method   () -> Bucket
+terms              method   () -> HtlcTerms
+revealed_preimage  method   () -> Option<Vec<u8>>
+abi_version 0; template definition V2
+```
+
+Nothing else is callable: no admin, withdraw, upgrade or rules entry point. The test asserts the
+exact set of five functions. The browser's instruction builder (`crossLayer/escrowCalls.ts`)
+targets exactly these argument types, and the wire fixtures pin their encodings
+(`instruction_wire_v048`: `PublicKey` ↔ `RistrettoPublicKeyBytes`, `Bytes` ↔ `Vec<u8>`).
+
+## 4. What walletd actually publishes, and the address
+
+`tari_walletd`'s `transactions.publish_template` runs `wasm-opt` (optimise for size, strip debug,
+producers and target features) and publishes the **output**
+(`applications/tari_walletd/src/services/wasm_optimizer.rs` at the pinned rev). If optimisation
+fails it **silently publishes the input**. So the address is derived from bytes that are not the
+artifact.
+
+```
+template_binary_hash = Blake2b-256 domain-separated ("com.tari.ootle.engine", label "Template") over the published bytes
+template_address     = Blake2b-256 domain-separated ("com.tari.ootle.engine", label "Template") over (author_public_key ‖ template_binary_hash)
+```
+
+(`PublishedTemplateAddress::from_author_and_binary_hash`, `engine_types/src/published_template.rs`.)
+
+`tools/template-publication` reproduces walletd's optimisation (same `wasm-opt` 0.116.1 and the
+same passes), runs the engine's publication admission on the result, and prints both hashes:
+
+```bash
+(cd tools/template-publication && cargo +1.97.1 run --release -- ../../artifacts/cross_layer_htlc.wasm <author public key hex>)
+```
+
+| Item | Value (this environment) |
+|---|---|
+| walletd-equivalent published sha256 | `ed39437abd7e4443a98d7dd4dff896b04e6927193aaa2f20126c092ae863cadb` |
+| Published size | 119,069 bytes |
+| Admission | OK: `WasmModule::validate_code` accepts it; template `CrossLayerHtlc`, 5 callable functions |
+| template_binary_hash | `3ca2dff5c940f928bf55ace870ca2ff029bf914b33b4d1ee2fd0797779bad103` |
+| template_address | depends on the publishing account's public key; printed by the tool when the key is given |
+
+Derivation test vector (NOT an address to use): with author key `00…00` (32 zero bytes), the
+tool prints `f092fd42d4ba65124d595838c0d18d6bc138c84f4122e6bf075c940d5d54e39f`.
+
+The input must be exactly the pinned artifact. The same tool fed the older *unstripped* build
+(`3ecb80c8…`) yields different published bytes (`bb98fddb…`, binary hash `44541a63…`), so a
+different input means a different address. `publish-cross-layer-htlc.mjs` refuses any artifact
+except the pinned one.
+
+After publication, the address walletd reports **must equal** the predicted one. If it does not,
+walletd's optimiser differs from the pinned one (or fell back to the input). Do not record the
+address until the difference is explained.
+
+## 5. Fees
+
+Fees are not hardcoded; the dry run in step 2 of §6 is authoritative. For reference, observed
+receipts on this network:
+
+| Template | Bytes | Fee (µT) | Source |
+|---|---|---|---|
+| Pool (v0.42 generation) | 243,934 | 1,239,998 | `docs/ESMERALDA_V042_DEPLOYMENT.md` |
+| FixedPriceListing (v0.42) | 196,726 | 929,645 | same |
+| Pool V2 (v0.50.1) | — | 1,535,828 | `apps/web/src/services/protocolDeployment.ts` |
+
+Fees scale with size. At 119,069 published bytes, expect roughly 0.7–1.1 M µT. The
+guarded script's default ceiling is 3,000,000 µT, and the executor's hard maximum is 5,000,000 µT.
+
+## 6. Publication and integration procedure (human operator)
+
+1. **Build and verify** (§2). Run the engine suites:
+   ```bash
+   cargo +1.97.1 test --locked --manifest-path audit_engine_tests/Cargo.toml --test cross_layer_htlc
+   CROSS_LAYER_HTLC_WASM=$PWD/artifacts/cross_layer_htlc.wasm cargo +1.97.1 test --locked \
+     --manifest-path audit_engine_tests/Cargo.toml --test cross_layer_htlc_publication -- --nocapture
+   ```
+2. **Dry run.** Prints the fee; submits nothing.
+   ```bash
+   node tools/live-executor/publish-cross-layer-htlc.mjs --wasm artifacts/cross_layer_htlc.wasm
+   ```
+3. **Predict the address** with the publishing account's public key (§4).
+4. **Publish, only with explicit authorisation.**
+   ```bash
+   node tools/live-executor/publish-cross-layer-htlc.mjs --wasm artifacts/cross_layer_htlc.wasm --submit --i-have-authorisation
+   ```
+   Confirm that the reported `templateAddress` equals step 3's prediction.
+5. **Record it** in `apps/web/src/services/protocolDeployment.ts`, in the `ESMERALDA_V049` row:
+   ```ts
+   crossLayerHtlcTemplates: ['<64-hex template address>'],
+   status: '… CrossLayerHtlc published <date>, tx <id>, fee <µT>, artifact sha256 <…>, published sha256 <…>.',
+   ```
+   Then:
+   - `pnpm --filter @tari-ootle/web test`. `crossLayerAvailability` now returns
+     `{ available: true }`, and `isTrustedCrossLayerTemplate` accepts escrows of this template
+     only.
+   - Add the receipt to `docs/acceptance/`.
+6. **Run the live qualification** (`docs/CROSS_LAYER_QUALIFICATION.md` §5).
+
+## 7. Network compatibility
+
+| Network or version | Status |
+|---|---|
+| Esmeralda `V049_RESET` generation (v0.50.1 cohort; repository accepted indexers up to 0.55 as the same generation) | Target. Built and engine-tested on this cohort. |
+| **Ootle v0.57.0** (latest tag, 2026-11-27) | Source does **not** compile unchanged: `ComponentBuilder::with_upgrade_rule` was removed. With that one line removed it compiles (verified). In 0.57, `create()` always sets the upgrade rule to `Locked` and the rules updater defaults to `Locked`, so the safety semantics are unchanged. The engine suite has not been migrated to 0.57, and admission of a 0.50.1-built template on a 0.57 network is unverified. Do both before publishing on a 0.57 network. |
+| Mainnet | **Not qualified. Do not publish.** |

@@ -29,7 +29,8 @@ evidence comes only from the cited acceptance documents written by earlier sessi
 | Minotari wallet gRPC | `SendShaAtomicSwapTransaction`, `ClaimShaAtomicSwapTransaction`, `ClaimHtlcRefundTransaction`, `CreateBurnTransaction` and `GetBurnClaimProof` are still in `wallet.proto` (development branch, v6.3.0-pre.6). `minotari_console_wallet` still ships. The lightweight `minotari-cli` wallet has **no** HTLC support. | `tari-project/tari` `applications/minotari_app_grpc/proto/wallet.proto`; `tari-project/minotari-cli` |
 | `@tari-project/ootle` (ootle.ts) | 0.23.0 (2026-11-27). `Provider` / `Signer` / `WalletDaemonSigner` APIs. **No browser `window.tari` provider.** | npm registry; `tari-project/ootle.ts` |
 | Sapient | Community Ootle browser extension (`chironbuilds/tari-wallet`, 0.11.4 in source). `window.tari` exposes L2 methods including `htlcFund`/`htlcClaim`/`htlcRefund` request kinds, and **no L1/Minotari method**. The version live on the Chrome Web Store could not be checked. | `chironbuilds/tari-wallet` `docs/integration/provider-api.md` |
-| Tari Universe | **Not retired.** v1.6.23 (2026-11-10), active development, embeds the L2 wallet and burn/claim. No deprecation notice was found. | `tari-project/universe` |
+| Tari Universe (desktop) | **Not retired.** v1.6.23 (2026-11-10), active development, embeds the L2 wallet and burn/claim. | `tari-project/universe` |
+| Hosted web wallet `universe.tari.mw` | **Being retired after 2027-01-01** (maintainer announcement, supplied by the project owner; not fetched from this environment). Open source: `chironbuilds/tari-l1-wallet-ui` (CPAL-1.0). It signs L1 one-sided payments and burns in WASM; it has **no** L1 HTLC fund, claim or refund, and its `window.tari` has no L1 method. *Correction:* this row previously said only "Universe is not retired", which conflated the desktop app with the hosted web wallet. | `docs/L1_BROWSER_WALLET_ANALYSIS.md` |
 | Wrapped Tari | wXTM is an **Ethereum ERC-20** behind a Tari-operated bridge. A testnet-only wTARI exists on Base Sepolia. Neither has an Ootle-native representation that Shadow Swap could trade. | `tari-project/rfcs` TIP-PROC-0005; `wxtm-bridge-frontend` `contracts/deployments.json` |
 | Brale stablecoins | **No evidence found** of a Brale-issued stablecoin on Tari or Ootle. Tari's own stablecoin design (RFC-0385) is *Proposed*. | search of tari-project repos and the web; `tari-project/stable-coin` |
 
@@ -39,8 +40,8 @@ evidence comes only from the cited acceptance documents written by earlier sessi
 |---|---|---|---|
 | **XTM → TARI, burn-and-claim (peg-in)** | IMPLEMENTED (claim side), not live-verified this session | `packages/protocol-client/src/crossLayer/burnClaim.ts`, `/cross-layer` page, `audit_engine_tests/tests/claim_burn_authorization.rs` | The user's L1 wallet must produce the burn and its claim proof. The first step is irreversible, so the UI keeps it on its own page. |
 | **TARI → XTM, peg-out** | BLOCKED (by upstream design) | RFC-0320 has no peg-out | Nothing in Shadow Swap can change this. The only exit is the exchange route below. |
-| **TARI → XTM, HTLC exchange against a maker's existing XTM** | IMPLEMENTED (protocol and recovery), BLOCKED for live use | `crossLayer/atomicSwap.ts`, `swapLifecycle.ts`, `swapRecovery.ts`; L2 leg engine-verified (`audit_engine_tests/tests/cross_layer_htlc.rs` h01–h10); `test/cross_layer_recovery.test.cjs` | (1) The `CrossLayerHtlc` template is not recorded for the current Esmeralda generation (`crossLayerAvailability` → `NOT_RECORDED`), and publishing it needs operator approval. (2) The L1 leg needs a local Minotari console wallet with gRPC, because no browser wallet signs L1 HTLCs. |
-| **XTM → TARI, HTLC exchange against a maker's existing TARI** | IMPLEMENTED (protocol and recovery), BLOCKED for live use | Same as above. The user funds L1 and holds the secret. | Same blockers. The user's L1 leg needs the local console wallet. |
+| **TARI → XTM, HTLC exchange against a maker's existing XTM** | IMPLEMENTED end to end (2026-11-29: fund, claim, refund and recovery execute through the wallet request boundary and the L1 companion), SYNTHETICALLY QUALIFIED, BLOCKED for live use | `crossLayer/atomicSwap.ts`, `swapLifecycle.ts`, `swapRecovery.ts`; L2 leg engine-verified (`audit_engine_tests/tests/cross_layer_htlc.rs` h01–h10); `test/cross_layer_recovery.test.cjs` | (1) The `CrossLayerHtlc` template is not recorded for the current Esmeralda generation (`crossLayerAvailability` → `NOT_RECORDED`), and publishing it needs operator approval. (2) The L1 leg needs a local Minotari console wallet with gRPC, because no browser wallet signs L1 HTLCs. |
+| **XTM → TARI, HTLC exchange against a maker's existing TARI** | IMPLEMENTED end to end, SYNTHETICALLY QUALIFIED, BLOCKED for live use | Same as above. The user funds L1 and holds the secret. | Same blockers. The user's L1 leg needs the local console wallet. |
 | **RFC-0310 submarine swap** | DESIGN-ONLY upstream | RFC-0310 is *Proposed* and not implemented | Upstream implementation, plus wallet support for adaptor-signature claim leaves. |
 | **L2 HTLC fund / claim / refund** | IMPLEMENTED; engine-verified | `templates/cross_layer_htlc`; `apps/web/src/services/ootleHtlcLeg.ts` | Template publication on the target network generation. |
 | **L1 HTLC fund / claim / refund** | IMPLEMENTED via the local companion only | `crossLayer/l1Companion.ts`, `chains/minotari_grpc.ts` (development reference provider) | A browser-wallet L1 API (`docs/UPSTREAM_L1_DAPP_BRIDGE.md` specifies the minimum surface). |
@@ -94,3 +95,35 @@ The same work also added:
 4. Re-run the cohort and indexer acceptance against Ootle **0.57.0**. The repository last accepted
    0.52 and 0.55.
 5. No mainnet template publication, deployment or funded transaction without explicit approval.
+
+## Update 2026-11-29: execution, witness durability and deployment readiness
+
+See `docs/CROSS_LAYER_QUALIFICATION.md` for the full qualification report. In brief:
+
+- **Execution.** `crossLayer/settlementExecutor.ts` executes every recovery action:
+  - L2 fund, claim and refund are signed in the user's own wallet through its durable request
+    flow (`apps/web/src/services/crossLayerExecution.ts`);
+  - L1 fund, claim and refund are signed by the user's Minotari wallet through the local
+    companion (`tools/l1-companion`).
+  Both directions are exercised against a two-chain simulator
+  (`test/cross_layer_execution.test.cjs`). The companion is exercised against an in-process gRPC
+  wallet and base node (`tools/l1-companion/test`).
+- **Witness durability.**
+  - The revealed secret is read from CURRENT `CrossLayerHtlc` state (engine test h12), a verified
+    local cache, or, last, a claim transaction body. Every candidate is SHA-256-checked.
+  - The unrevealed secret is held only sealed (AES-256-GCM).
+  - Losing the unrevealed secret costs the trade, not the funds: both refund paths remain
+    (tested).
+- **Settlement.** Settlement requires this trade's own committed claim. A balance increase alone
+  never settles a trade.
+- **The wallet-native L2 HTLC is not used for settlement.** Its refund depends on
+  funder-retained data the chain cannot restore, and it reveals the secret only in transaction
+  history.
+- **CrossLayerHtlc template status:**
+  - engine-tested on the v0.50.1 cohort (h01–h12, p01);
+  - does not compile against Ootle v0.57.0 unchanged (one builder call was removed upstream);
+  - the repository's reproducible build did not strip custom sections, which the engine's
+    publication path refuses (fixed in `tools/build-templates.sh`);
+  - walletd rewrites the WASM with `wasm-opt` before publishing, so the address must be derived
+    from the optimised bytes (`tools/template-publication`).
+  - Details: `docs/CROSS_LAYER_HTLC_DEPLOYMENT.md`.
