@@ -127,10 +127,11 @@ jobs:
       - name: build nft_collection_bid WASM
         run: cargo build --manifest-path templates/nft_collection_bid/Cargo.toml --release --target wasm32-unknown-unknown
 
-      # Reproducible-build gate: path-remapped, --locked, pinned toolchain, in a clean target
-      # dir. Fails if any template's sha256 differs from templates/WASM_SHA256SUMS, so the hash
-      # an operator records before publishing is the hash anyone can rebuild from this commit.
-      - name: Reproducible template WASM (byte-exact against templates/WASM_SHA256SUMS)
+      # Reproducible-build gate: path-remapped, --locked, pinned toolchain, custom sections
+      # stripped (the engine's publication path refuses them), in a clean target dir. Fails if
+      # any template's sha256 differs from templates/WASM_SHA256SUMS.v0501.linux, which two
+      # independent Linux environments reproduce byte-for-byte (audit P7-M1 follow-up).
+      - name: Reproducible template WASM (byte-exact against templates/WASM_SHA256SUMS.v0501.linux)
         env:
           RUSTFLAGS: ""
         run: bash tools/build-templates.sh --check

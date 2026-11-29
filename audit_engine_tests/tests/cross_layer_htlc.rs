@@ -30,6 +30,10 @@
 //   h09 asset identity: whatever is escrowed is exactly what is delivered, type preserved
 //       (public fungible AND created-Stealth, the asset an exiting L2 holder actually has)
 //   h10 a blinded Confidential bucket cannot fund an escrow
+//   h11 no premature disclosure: nothing is published by funding, by a refused claim (wrong
+//       preimage, wrong signer, too late) or by a refund — only a successful claim publishes
+//   h12 the published preimage is CURRENT STATE, not history: it survives later epochs and
+//       unrelated transactions, so recovering it never depends on transaction-body retention
 //
 // The template also asserts `locked_amount().is_zero()`, and that one is NOT tested here: the
 // test tooling has no way to hand a template a bucket with a locked portion, so there is no way
@@ -716,4 +720,114 @@ fn h10_a_bucket_carrying_blinded_commitments_cannot_fund_an_escrow() {
         reason.contains("no confidential commitments"),
         "a blinded bucket must be refused before anything is escrowed: {reason}"
     );
+}
+
+fn revealed(w: &mut World, htlc: ComponentAddress) -> Option<Vec<u8>> {
+    w.t.call_method(htlc, "revealed_preimage", args![], vec![])
+}
+
+#[test]
+fn h11_nothing_is_disclosed_until_a_successful_claim() {
+    let mut w = world();
+    let claimant_pk = pk(&w.claimant_key);
+    let funder_acct = w.funder;
+    let x = fungible(&mut w, "TARI", funder_acct);
+    let (preimage, hash) = l1_preimage_and_hash();
+    let htlc = fund(&mut w, x, 1_000, hash, claimant_pk, 20, L1_LEG);
+    assert_eq!(revealed(&mut w, htlc), None, "funding publishes nothing");
+
+    // A wrong preimage is refused and publishes nothing.
+    let (wrong, _) = l1_preimage_and_hash();
+    let tx = claim_tx(&w, htlc, &wrong);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_failure(tx, vec![p]);
+    assert_eq!(
+        revealed(&mut w, htlc),
+        None,
+        "a refused claim publishes nothing"
+    );
+
+    // The RIGHT preimage from the WRONG signer is refused, and is not published either: a
+    // third party who learned it cannot make the escrow disclose or move.
+    let (acct, key) = (w.funder, w.funder_key.clone());
+    let tx =
+        w.t.transaction()
+            .call_method(htlc, "claim", args![preimage.clone()])
+            .put_last_instruction_output_on_workspace("out")
+            .call_method(acct, "deposit", args![Workspace("out")])
+            .build_and_seal(&key);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_failure(tx, vec![p]);
+    assert_eq!(
+        revealed(&mut w, htlc),
+        None,
+        "an unauthorised claim publishes nothing"
+    );
+
+    // A claim after expiry is refused, and a refund then succeeds without publishing anything.
+    set_epoch(&mut w, 20);
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_failure(tx, vec![p]);
+    assert_eq!(
+        revealed(&mut w, htlc),
+        None,
+        "a late claim publishes nothing"
+    );
+    let tx = refund_tx(&w, htlc);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+    assert_eq!(revealed(&mut w, htlc), None, "a refund publishes nothing");
+}
+
+#[test]
+fn h12_the_published_preimage_is_current_state_and_outlives_later_activity() {
+    let mut w = world();
+    let claimant_pk = pk(&w.claimant_key);
+    let funder_acct = w.funder;
+    let x = fungible(&mut w, "TARI", funder_acct);
+    let (preimage, hash) = l1_preimage_and_hash();
+    let htlc = fund(&mut w, x, 5_000, hash, claimant_pk, 20, L1_LEG);
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+
+    // Time passes far beyond every deadline, and unrelated escrows are funded, claimed and
+    // refunded around it. None of that may disturb what this escrow published.
+    set_epoch(&mut w, 10_000);
+    let (other_preimage, other_hash) = l1_preimage_and_hash();
+    let other = fund(&mut w, x, 7, other_hash, claimant_pk, 10_050, L1_LEG);
+    let tx = claim_tx(&w, other, &other_preimage);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+    let (_, third_hash) = l1_preimage_and_hash();
+    let third = fund(&mut w, x, 9, third_hash, claimant_pk, 10_001, L1_LEG);
+    set_epoch(&mut w, 10_001);
+    let tx = refund_tx(&w, third);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+
+    // Read the way a counterparty would recover it: from the component's CURRENT substate.
+    assert_eq!(
+        revealed(&mut w, htlc).as_deref(),
+        Some(preimage.as_slice()),
+        "the preimage must still be readable from current state"
+    );
+    assert_eq!(
+        revealed(&mut w, other).as_deref(),
+        Some(other_preimage.as_slice())
+    );
+    assert_eq!(revealed(&mut w, third), None);
+    let digest: [u8; 32] = Sha256::digest(&preimage).into();
+    assert_eq!(
+        Hash32::from_array(digest),
+        hash,
+        "and it still opens the L1 hash lock"
+    );
+    // And the escrow is still settled exactly once: replaying the claim with the published
+    // preimage is refused, so recovering the witness can never re-open the escrow.
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    let reason = format!("{:?}", w.t.execute_expect_failure(tx, vec![p]));
+    assert!(reason.contains("already been settled"), "{reason}");
 }

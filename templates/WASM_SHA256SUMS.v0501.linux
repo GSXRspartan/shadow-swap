@@ -1,0 +1,12 @@
+# sha256 of the reproducible template builds (tools/build-templates.sh, Rust 1.97.1, Linux,
+# tari-ootle v0.50.1 0b3f364dd0eaff9997b08d722948619981b62ce7, --locked, host paths remapped,
+# custom sections stripped so the engine's publication path admits them).
+# Reproduced byte-for-byte from two different checkout paths; see docs/CROSS_LAYER_HTLC_DEPLOYMENT.md.
+# Regenerate with: tools/build-templates.sh --write
+19aa85130fb825d959869904e5a710b68179710b7273c72a7f8a39aa6e21c36a  fungible_pool.wasm
+1f1bbd53dfd3e4ca590371e25f2ccf7f83ddb63430d21c2b841485f0a11190b5  nft_marketplace.wasm
+ae1112dc963ac4d1068ca3b7e44304a8fef9267dc86a4bdd06f71b21087f703e  nft_item_offer.wasm
+6147859eb9b17851b6a038bd73eae8e78c8070f2aa8945d3a5e5c33d5613b6e1  nft_collection_bid.wasm
+a544ac049f638a9589fd4c581108f770e1e8a679f62c480872e4f9ee8a3c561b  p2p_offer.wasm
+0ec42c90ac93ebb6e51c8d873a474942878b0c275eb335eca2f34d7614fda8f0  revealed_asset_pool.wasm
+2baf5ec74e4c079806ee2b1a11bc5ba0f98af80d10eb4bfe9f3b0c1d4ada88eb  cross_layer_htlc.wasm
