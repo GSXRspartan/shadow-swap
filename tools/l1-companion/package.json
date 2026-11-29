@@ -1,0 +1,17 @@
+{
+  "name": "shadow-swap-l1-companion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Shadow Swap local L1 companion: drives the Minotari console wallet's SHA atomic-swap gRPC (fund, claim, refund) and the base node's read-only gRPC (tip, output observation) on loopback, for one approved step at a time. Holds the funder's secret only in a passphrase-sealed file. Testnets only.",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@grpc/grpc-js": "1.14.3",
+    "@grpc/proto-loader": "0.8.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
