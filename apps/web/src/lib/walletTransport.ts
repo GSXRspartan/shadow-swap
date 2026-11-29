@@ -88,6 +88,8 @@ export function walletOriginsFrom(configured: string | undefined, fallback = DEF
 export type WalletPlacement =
   /** Framed by a trusted wallet origin: the connector bridges to that wallet. */
   | 'EMBEDDED'
+  /** A top-level page pairing with a phone wallet over WalletConnect, by configuration. */
+  | 'WALLETCONNECT'
   /** A top-level page: an installed extension may have injected a provider. */
   | 'TOP_LEVEL'
   /** Framed by something that is NOT a trusted wallet. No connector is loaded. */
@@ -159,10 +161,32 @@ export function planWalletTransport(input: {
   readonly trustedOrigins: readonly string[];
   /** An operator-vendored connector served by this app, used instead of the wallet's copy. */
   readonly vendoredConnectorPath?: string | undefined;
+  /**
+   * Opt-in WalletConnect pairing with Sapient for Android, for a TOP-LEVEL page with no
+   * extension. Off unless the deployment asks for it, and then the connector must be served
+   * from an origin the deployment already trusts (or a vendored copy), so enabling a phone
+   * wallet never silently reintroduces a third-party script.
+   */
+  readonly walletConnect?: { readonly connectorOrigin?: string | undefined } | undefined;
 }): TransportPlan {
   const { facts, trustedOrigins } = input;
   if (!facts.framed) {
-    return { placement: 'TOP_LEVEL', reason: 'This page is not framed, so it uses an installed Tari wallet extension if there is one. No wallet script is loaded from anywhere else.' };
+    const wc = input.walletConnect;
+    if (wc === undefined) {
+      return { placement: 'TOP_LEVEL', reason: 'This page is not framed, so it uses an installed Tari wallet extension if there is one. No wallet script is loaded from anywhere else.' };
+    }
+    const vendored = input.vendoredConnectorPath;
+    if (vendored !== undefined && vendored !== '') {
+      return { placement: 'WALLETCONNECT', connectorUrl: vendored, reason: 'WalletConnect pairing with a phone wallet is enabled, using this deployment\'s own copy of the connector.' };
+    }
+    const origin = wc.connectorOrigin;
+    if (origin === undefined || !trustedOrigins.includes(origin)) {
+      return {
+        placement: 'TOP_LEVEL',
+        reason: `WalletConnect pairing is enabled but no trusted connector origin is configured for it${origin === undefined ? '' : ` (${origin} is not in the trusted list)`}, so no script is loaded. An installed extension still works.`,
+      };
+    }
+    return { placement: 'WALLETCONNECT', walletOrigin: origin, connectorUrl: `${origin}${CONNECTOR_PATH}`, reason: `WalletConnect pairing with a phone wallet is enabled; the connector is loaded from the trusted origin ${origin}.` };
   }
   const parent = facts.parentOrigin;
   if (parent === undefined) {
@@ -210,6 +234,9 @@ export function transportMismatch(plan: TransportPlan, provider: unknown): strin
   const transport = describeTransport(provider);
   if (plan.placement === 'EMBEDDED' && transport !== 'embedded') {
     return `This page is framed by the wallet at ${plan.walletOrigin}, but the provider answering here is ${transport === 'extension' ? 'an installed browser extension' : `the ${transport} transport`}. Approving a transaction would use a different wallet than the one you are looking at. Close the other wallet, or open Shadow Swap in its own tab.`;
+  }
+  if (plan.placement === 'WALLETCONNECT' && transport === 'embedded') {
+    return 'A wallet frame is answering on a page that is not framed by a trusted wallet. Nothing will be signed through it.';
   }
   if (plan.placement === 'FRAMED_BY_UNKNOWN' && transport === 'embedded') {
     return 'A wallet bridge is answering although this page is framed by an origin this deployment does not trust. Nothing will be signed through it.';

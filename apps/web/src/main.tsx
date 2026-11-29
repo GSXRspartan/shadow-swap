@@ -17,7 +17,19 @@ void (async () => {
   const { embeddingFacts, planWalletTransport, loadWalletConnector, walletOriginsFrom } = await import('./lib/walletTransport.js');
   const { origins } = walletOriginsFrom(import.meta.env?.VITE_WALLET_DAPP_ORIGINS as string | undefined);
   if (origins.length === 0) return;
-  const plan = planWalletTransport({ facts: embeddingFacts(), trustedOrigins: origins });
+  // WalletConnect pairing with Sapient for Android is opt-in: the connector must come from an
+  // origin this deployment already trusts, so enabling a phone wallet cannot silently
+  // reintroduce a third-party script on every page load.
+  const wcOrigin = import.meta.env?.VITE_WALLETCONNECT_CONNECTOR_ORIGIN as string | undefined;
+  const plan = planWalletTransport({
+    facts: embeddingFacts(),
+    trustedOrigins: origins,
+    ...(wcOrigin === undefined || wcOrigin === '' ? {} : { walletConnect: { connectorOrigin: wcOrigin } }),
+  });
+  if (plan.placement === 'WALLETCONNECT') {
+    const projectId = import.meta.env?.VITE_WALLETCONNECT_PROJECT_ID as string | undefined;
+    (window as unknown as { TARI_WALLETCONNECT?: Record<string, string> }).TARI_WALLETCONNECT = projectId === undefined || projectId === '' ? {} : { projectId };
+  }
   if (plan.connectorUrl === undefined) return;
   // The connector keeps its own allowlist of wallets it will bridge to; give it the same one,
   // so a self-hosted wallet is trusted by both sides and nothing else is.

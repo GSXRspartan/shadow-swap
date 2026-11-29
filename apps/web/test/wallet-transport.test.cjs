@@ -227,3 +227,35 @@ test('the built app loads no third-party script, so a retired wallet host cannot
   const external = [...withoutComments.matchAll(/<script[^>]*\ssrc="(https?:\/\/[^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(external, [], 'the connector is loaded at runtime, only inside a trusted wallet frame');
 });
+
+// ---------------------------------------------------------------------------------------------
+// Sapient for Android: WalletConnect, opt-in, and never a silent third-party script
+// ---------------------------------------------------------------------------------------------
+
+test('WalletConnect pairing is off unless configured, and then only from a trusted origin', () => {
+  const top = { framed: false };
+  assert.equal(wt.planWalletTransport({ facts: top, trustedOrigins: [WALLET] }).placement, 'TOP_LEVEL');
+  assert.equal(wt.planWalletTransport({ facts: top, trustedOrigins: [WALLET] }).connectorUrl, undefined);
+
+  // Enabled, pointed at a trusted origin: the connector is loaded from there.
+  const on = wt.planWalletTransport({ facts: top, trustedOrigins: [WALLET, SELF_HOSTED], walletConnect: { connectorOrigin: SELF_HOSTED } });
+  assert.equal(on.placement, 'WALLETCONNECT');
+  assert.equal(on.connectorUrl, `${SELF_HOSTED}/tari-connector.js`);
+
+  // Enabled but pointed somewhere untrusted, or nowhere: nothing is loaded, and an extension
+  // still works. Enabling a phone wallet must not sneak a third-party script onto every page.
+  for (const wc of [{ connectorOrigin: 'https://evil.example' }, { connectorOrigin: undefined }, {}]) {
+    const off = wt.planWalletTransport({ facts: top, trustedOrigins: [WALLET], walletConnect: wc });
+    assert.equal(off.placement, 'TOP_LEVEL', JSON.stringify(wc));
+    assert.equal(off.connectorUrl, undefined, JSON.stringify(wc));
+  }
+  // A vendored copy needs no third-party origin at all.
+  const vendored = wt.planWalletTransport({ facts: top, trustedOrigins: [WALLET], walletConnect: {}, vendoredConnectorPath: '/vendor/tari-connector.js' });
+  assert.equal(vendored.placement, 'WALLETCONNECT');
+  assert.equal(vendored.connectorUrl, '/vendor/tari-connector.js');
+
+  // A wallet FRAME answering a top-level WalletConnect page is a mismatch, not a bonus.
+  assert.match(wt.transportMismatch(on, { transport: 'embedded' }), /not framed by a trusted wallet/);
+  assert.equal(wt.transportMismatch(on, { transport: 'walletconnect' }), undefined);
+  assert.equal(wt.transportMismatch(on, {}), undefined, 'an extension on the same page is still fine');
+});
