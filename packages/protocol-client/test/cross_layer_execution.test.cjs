@@ -31,8 +31,12 @@ class Chain {
   constructor() {
     this.amountMode = 'PROMISE';
     this.openingFor = undefined;
-    this.epoch = 50;
+    // Ootle derives its epoch from Minotari (validators read L1 at tip - base_layer_confirmations),
+    // so the two clocks are modelled as ONE: epoch = floor((tip - 100) / 80) on Esmeralda. A
+    // simulator that advanced them independently would test a chain that cannot exist.
     this.tip = 100000;
+    this.indexerLag = 0; // epochs the indexer reports behind consensus
+    this.failClaims = 0; // the next N claims are REJECTED whatever their merit (fee payment failed)
     this.escrows = new Map();
     this.l2txs = new Map();
     this.l1 = new Map();
@@ -68,7 +72,9 @@ class Chain {
     if (call.action === 'CLAIM_L2') {
       const preimage = ins[0].args[0];
       this.disclosed.add(preimage); // in the transaction body whatever happens next
-      const ok = e && e.status === 'Funded' && e.claimantPublicKeyHex === signerPk && this.epoch < e.expiresAtEpoch && sha(preimage) === e.hashLockHex;
+      const feeFailed = this.failClaims > 0;
+      if (feeFailed) this.failClaims -= 1;
+      const ok = !feeFailed && e && e.status === 'Funded' && e.claimantPublicKeyHex === signerPk && this.epoch < e.expiresAtEpoch && sha(preimage) === e.hashLockHex;
       if (ok) {
         e.status = 'Claimed'; e.revealedPreimageHex = preimage; e.balanceRaw = '0';
       }
@@ -124,7 +130,9 @@ class Chain {
       ...(this.openingFor === undefined ? {} : { amountEvidence: this.openingFor(o) }),
     };
   }
-  mine(blocks, epochs = 0) { this.tip += blocks; this.epoch += epochs; }
+  get epoch() { return Math.floor((this.tip - 100) / 80); }
+  /** `epochs` advances whole epochs' worth of L1 blocks: the only way an epoch can pass. */
+  mine(blocks, epochs = 0) { this.tip += blocks + epochs * 80; }
 }
 
 /** One party: its own wallet (with approval requests), companion, custody and store. */
@@ -142,7 +150,9 @@ function party(chain, name, opts = {}) {
   const self = {
     name, key, account, l1Address: `tari1${name}`, saved, custody, counters, requests,
     autoApprove: opts.autoApprove ?? true,
-    approveAll() { for (const r of requests.values()) if (r.state === 'PENDING') { r.state = 'DONE'; r.txId = chain.applyL2(r.call, key, account); } },
+    // `requestFlow`: as with the extension and the web wallet, the USER approves and the DAPP then
+    // submits (on resume). Otherwise approval and broadcast are one step.
+    approveAll() { for (const r of requests.values()) if (r.state === 'PENDING') { if (opts.requestFlow) { r.state = 'APPROVED'; } else { r.state = 'DONE'; r.txId = chain.applyL2(r.call, key, account); } } },
     ports: null,
   };
   const wallet = {
@@ -155,14 +165,19 @@ function party(chain, name, opts = {}) {
       self.approveAll();
       return { status: 'SUBMITTED', transactionId: requests.get(requestId).txId, requestId };
     },
-    async resume(requestId) {
+    async resume(requestId, options) {
       const r = requests.get(requestId);
       if (r === undefined) return { status: 'UNKNOWN', reason: 'no such request' };
+      if (r.state === 'APPROVED') {
+        if (options?.mayBroadcast === false) return { status: 'AWAITING_APPROVAL', requestId };
+        r.state = 'DONE';
+        r.txId = chain.applyL2(r.call, key, account);
+      }
       return r.state === 'PENDING' ? { status: 'AWAITING_APPROVAL', requestId } : { status: 'SUBMITTED', transactionId: r.txId, requestId };
     },
   };
   const l2Chain = {
-    async currentEpoch() { return chain.epoch; },
+    async currentEpoch() { return chain.epoch - chain.indexerLag; },
     async readEscrow(c) { if (chain.l2Outage) throw new Error('indexer unreachable'); const e = chain.escrows.get(c); if (!e) throw new Error('no such escrow'); return { ...e }; },
     async escrowCreatedBy(tx) { return chain.l2txs.get(tx)?.created; },
     async transactionStatus(tx) { return chain.l2txs.get(tx)?.status ?? 'NOT_FOUND'; },
@@ -845,4 +860,270 @@ test('an imported companion record may report L1 and nothing else', async () => 
   const lying = { ...fromCompanion, stage: 'SETTLED', l2ClaimTxId: 'not-mine', settlementEvidence: { kind: 'L2_ESCROW_CLAIMED', transactionId: 'not-mine' } };
   const l2Claim = pc.mergeCompanionRecord(merged.record, lying);
   assert.equal(l2Claim.ok === true ? l2Claim.record.settlementEvidence : undefined, undefined, 'an L2 settlement claim is never taken from a file');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Atomicity under failure: a claim that DISCLOSES the secret without COMMITTING
+// ---------------------------------------------------------------------------------------------
+//
+// The question is not whether this can happen — a claim carries its preimage in the transaction
+// body, so a rejected, dropped or late claim discloses it — but what the protocol does next. These
+// tests pin both halves of the honest answer: the client keeps claiming while consensus can still
+// accept it, and if nothing commits in time the loss DOES happen. That second test exists to stop
+// anyone describing the margin as a guarantee.
+
+/** Both legs funded, from the L1 funder's (secret holder's) side. */
+async function bothFunded(chain, opts = {}) {
+  const user = party(chain, 'user', opts.user);
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L1_TO_L2', user, maker);
+  u = await step(user, u, 'FUND_L1');
+  m = shareL1Terms(u, m);
+  chain.mine(10);
+  m = await refresh(maker, m);
+  m = await step(maker, m, 'FUND_L2');
+  m = await refresh(maker, m);
+  u = await refresh(user, { ...u, l2EscrowComponent: m.l2EscrowComponent });
+  assert.equal(u.stage, 'BOTH_FUNDED');
+  return { user, maker, u, m };
+}
+
+test('atomicity: a claim rejected AFTER disclosing the secret is retried at once — even inside the pre-disclosure margin', async () => {
+  const chain = new Chain();
+  const { user, maker, u: u0, m } = await bothFunded(chain);
+  chain.failClaims = 1; // e.g. the fee could not be paid: rejected, but the body carried the preimage
+  const first = await pc.executeAction(u0, 'CLAIM_L2', user.ports);
+  assert.equal(first.executed, true);
+  assert.equal(chain.disclosed.size, 1, 'the secret is now public');
+  let u = await refresh(user, first.record);
+  assert.equal(u.pending, undefined, 'the rejection is seen and the request cleared');
+  assert.equal(u.revealAttempt.attempts, 1, 'the disclosure was recorded before the wallet was asked, and survives the rejection');
+
+  // Time passes into the last epoch: BEFORE disclosure this is "too close to claim, wait".
+  chain.mine(0, m.l2ExpiresAtEpoch - chain.epoch - 1);
+  assert.equal(chain.epoch, m.l2ExpiresAtEpoch - 1);
+  const fresh = pc.nextAction({ ...u, revealAttempt: undefined }, { l2CurrentEpoch: chain.epoch, l1TipHeight: chain.tip });
+  assert.equal(fresh.action, 'WAIT', 'control: with no disclosure, the margin holds the claim back');
+  const verdict = (await pc.refreshSwap(u, user.ports));
+  assert.equal(pc.assessSwap(u, verdict.position).action, 'CLAIM_L2', 'after disclosure, holding back can only guarantee the loss');
+
+  const retry = await pc.executeAction(u, 'CLAIM_L2', user.ports);
+  assert.equal(retry.executed, true, retry.reason);
+  u = await refresh(user, retry.record);
+  assert.equal(u.stage, 'SETTLED');
+  assert.equal(u.revealAttempt.attempts, 2);
+  // The counterparty therefore can NOT also refund L2: the escrow is claimed.
+  chain.mine(0, 2);
+  const refund = await pc.executeAction(await refresh(maker, m), 'REFUND_L2', maker.ports);
+  assert.equal(refund.executed, false);
+  assert.equal(chain.escrows.get(m.l2EscrowComponent).status, 'Claimed');
+});
+
+test('atomicity, the honest limit: if no claim commits before expiry, the counterparty CAN take both legs', async () => {
+  // Not a guarantee this protocol has. It is prevented only by some claim committing in time,
+  // which is a liveness assumption about L2 and the secret holder's wallet — never cryptography.
+  const chain = new Chain();
+  const { user, maker, u: u0, m } = await bothFunded(chain);
+  chain.failClaims = 1000; // every claim fails: an L2 outage, an unfunded fee account, a wallet that never signs
+  let u = u0;
+  for (let i = 0; i < 3; i += 1) {
+    const r = await pc.executeAction(u, 'CLAIM_L2', user.ports);
+    u = await refresh(user, r.record);
+    chain.mine(0, 1);
+  }
+  while (chain.epoch < m.l2ExpiresAtEpoch) chain.mine(0, 1);
+  u = await refresh(user, u);
+  const v = pc.assessSwap(u, (await pc.refreshSwap(u, user.ports)).position);
+  assert.notEqual(v.action, 'CLAIM_L2', 'expired: a claim can no longer commit');
+  assert.match(v.reason, /disclosed/);
+
+  // An ADVERSARIAL counterparty reads the preimage from the rejected transaction body ...
+  const leaked = [...chain.disclosed][0];
+  const out = chain.l1.get(u.l1OutputHashHex);
+  // ... refunds its own L2 escrow, and claims the L1 output before the refund height.
+  const m2 = await refresh(maker, m);
+  const refund = await pc.executeAction(m2, 'REFUND_L2', maker.ports);
+  assert.equal(refund.executed, true, refund.reason);
+  assert.ok(chain.tip < out.refundHeight, 'the L1 refund is not yet open');
+  const stolen = chain.claimL1(maker.l1Address, u.l1OutputHashHex, leaked);
+  assert.equal(stolen.results.is_success, true, 'the loss is real: both legs went to the counterparty');
+  assert.equal(chain.escrows.get(m.l2EscrowComponent).status, 'Refunded');
+});
+
+test('atomicity: an ambiguous claim is never frozen as UNKNOWN — the secret may be out and the deadline is running', async () => {
+  const chain = new Chain();
+  const { user, u } = await bothFunded(chain);
+  const flaky = { ...user.ports, l2Wallet: { ...user.ports.l2Wallet, async submitEscrowCall() { chain.disclosed.add('maybe'); throw new Error('transport reset'); } } };
+  const r = await pc.executeAction(u, 'CLAIM_L2', flaky);
+  assert.equal(r.executed, false);
+  assert.notEqual(r.record.stage, 'UNKNOWN');
+  assert.equal(r.record.revealAttempt.attempts, 1, 'recorded as a disclosure before the wallet was asked');
+  assert.match(r.reason, /claim again at once/);
+  const again = await pc.executeAction(r.record, 'CLAIM_L2', user.ports);
+  assert.equal(again.executed, true, again.reason);
+  assert.equal((await refresh(user, again.record)).stage, 'SETTLED');
+
+  // A FUNDING stays frozen: a second one would be a second escrow (see the UNKNOWN test above).
+  // And a legacy record frozen as UNKNOWN by an older build, with a disclosure, is unfrozen too.
+  const legacy = { ...r.record, stage: 'UNKNOWN', pending: undefined };
+  assert.equal(pc.nextAction(legacy, { l2CurrentEpoch: chain.epoch, l1TipHeight: chain.tip }).action, 'CLAIM_L2');
+});
+
+test('atomicity: a claim the network never saw is resent only after the grace period, so a second click still resumes', async () => {
+  const chain = new Chain();
+  const { user, u: u0 } = await bothFunded(chain);
+  // The wallet says SUBMITTED, but the transaction never reached the network (dropped).
+  const dropping = { ...user.ports, l2Wallet: { async submitEscrowCall() { user.counters.created += 1; return { status: 'SUBMITTED', transactionId: 'l2tx-dropped', requestId: 'req-dropped' }; }, async resume() { return { status: 'SUBMITTED', transactionId: 'l2tx-dropped', requestId: 'req-dropped' }; } } };
+  const first = await pc.executeAction(u0, 'CLAIM_L2', dropping);
+  assert.equal(first.executed, true);
+  const soon = await pc.executeAction(first.record, 'CLAIM_L2', dropping);
+  assert.equal(soon.transactionId, 'l2tx-dropped', 'inside the grace period the same request is resumed');
+  assert.equal(user.counters.created, 1);
+  const before = NOW;
+  NOW += pc.SPEND_RESUBMIT_AFTER_MS + 1;
+  try {
+    const later = await pc.executeAction(soon.record, 'CLAIM_L2', user.ports);
+    assert.equal(later.executed, true, later.reason);
+    assert.equal((await refresh(user, later.record)).stage, 'SETTLED', 'a dropped claim is replaced, not waited on forever');
+  } finally {
+    NOW = before;
+  }
+});
+
+test('atomicity: a lagging indexer cannot make the FIRST disclosure look earlier than it is', async () => {
+  const chain = new Chain();
+  const { user, u, m } = await bothFunded(chain);
+  chain.mine(0, m.l2ExpiresAtEpoch - chain.epoch - 1); // truly one epoch before expiry: too close
+  chain.indexerLag = 2; // the indexer still reports two epochs ago: room to claim, apparently
+  const fresh = await pc.refreshSwap(u, user.ports);
+  assert.equal(fresh.position.l2CurrentEpoch, chain.epoch, 'the L1 tip sets the epoch validators are really in');
+  assert.equal(fresh.position.l2IndexerEpoch, chain.epoch - 2);
+  assert.ok(fresh.notes.some((n) => /indexer is behind/.test(n)));
+  const r = await pc.executeAction(u, 'CLAIM_L2', user.ports);
+  assert.equal(r.executed, false);
+  assert.equal(chain.disclosed.size, 0, 'nothing was disclosed');
+  assert.equal(user.counters.created, 0, 'the wallet was never asked');
+});
+
+test('estimator: blocks at 10x the target rate cannot make a stale extrapolation look safe — the L2 epoch bounds the tip', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  let { user: u, maker: m } = records('L2_TO_L1', user, maker);
+  m = await step(maker, m, 'FUND_L1');
+  u = shareL1Terms(m, u);
+  chain.mine(10);
+  u = await refresh(user, u);
+  assert.equal(u.stage, 'L1_FUNDED');
+  const { l1: _l1, l1Execute: _x, ...browser } = user.ports;
+  // Four minutes pass (inside the 5-minute funding bound) while the chain runs at 10x: 80 blocks
+  // where the target rate gives 8 and the estimator assumes 16.
+  const at = 1_000 + 4 * 60_000;
+  chain.mine(80);
+  const estimate = pc.conservativeL1TipEstimate(u, at);
+  assert.ok(estimate < chain.tip, `the extrapolation (${estimate}) is BELOW the true tip (${chain.tip}): the speed assumption was exceeded`);
+  const ports = { ...browser, now: () => at, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, at) };
+  const fresh = await pc.refreshSwap(u, ports);
+  assert.ok(fresh.position.l1TipHeight >= pc.l1HeightAtEpochStart(pc.CHAIN_TIMING.esmeralda, chain.epoch), 'raised to the height the fresh epoch proves');
+  assert.ok(chain.tip - fresh.position.l1TipHeight < pc.CHAIN_TIMING.esmeralda.l1BlocksPerL2Epoch, 'the residual error is under one epoch, whatever the block rate');
+  // Whatever residual remains is covered by the gap check, which uses no tip at all.
+  assert.equal(pc.deadlineGapCheck(u, 'esmeralda').safe, true);
+});
+
+test('deadline gap: counted in blocks, independent of the tip and the epoch reading, and always met by derived deadlines', () => {
+  for (const network of ['esmeralda', 'mainnet']) {
+    const t = pc.CHAIN_TIMING[network];
+    for (let epoch = 500; epoch < 520; epoch += 1) {
+      for (const into of [0, 1, t.l1BlocksPerL2Epoch - 1]) {
+        const tip = pc.l1HeightAtEpochStart(t, epoch) + into;
+        const d = pc.deriveTimeouts({ network, l1TipHeight: tip, l2CurrentEpoch: epoch });
+        const gap = pc.deadlineGapCheck(d, network);
+        assert.equal(gap.safe, true, `${network} @${tip}/${epoch}`);
+        assert.ok(gap.gapBlocks >= pc.minimumDeadlineGapBlocks(t));
+      }
+    }
+    assert.equal(pc.L1_CLAIM_DEPTH_BLOCKS, pc.CROSS_LAYER_L1_CONFIRMATIONS[network], 'the gap buries the claim to the same depth settlement requires');
+  }
+  // A maker proposes an L1 refund only 50 blocks after the L2 window closes. A tip read LOW (stale,
+  // or extrapolated past its speed assumption) makes the relative margin look ample — the gap check
+  // refuses it anyway, because it never looks at the tip.
+  const t = pc.CHAIN_TIMING.esmeralda;
+  const proposed = { l2ExpiresAtEpoch: 1010, l1RefundHeight: pc.l1HeightAtEpochStart(t, 1010) + 50 };
+  const lowTip = proposed.l1RefundHeight - 2000;
+  const r = pc.checkProposedTimeouts(proposed, { network: 'esmeralda', l1TipHeight: lowTip, l2CurrentEpoch: 1000 });
+  assert.equal(r.safe, false);
+  assert.match(r.reason, /counted in blocks/);
+  // A pair of readings that cannot both be true is refused rather than turned into deadlines:
+  // mainnet validators lag L1 by 780 blocks, so epoch 0 at tip 0 would put the L2 deadline past the
+  // L1 refund height.
+  assert.throws(() => pc.deriveTimeouts({ network: 'mainnet', l1TipHeight: 0, l2CurrentEpoch: 0 }), /same moment/);
+});
+
+test('clocks: each reading only ever RAISES the other, so a bad reading can refuse a step but never permit one', () => {
+  const t = pc.CHAIN_TIMING.esmeralda;
+  const same = pc.reconcileClocks('esmeralda', { l2CurrentEpoch: 700, l1TipHeight: pc.l1HeightAtEpochStart(t, 700) + 5 });
+  assert.deepEqual([same.l2CurrentEpoch, same.l1TipHeight, same.notes.length], [700, pc.l1HeightAtEpochStart(t, 700) + 5, 0]);
+  const staleTip = pc.reconcileClocks('esmeralda', { l2CurrentEpoch: 700, l1TipHeight: 1000 });
+  assert.equal(staleTip.l1TipHeight, pc.l1HeightAtEpochStart(t, 700));
+  const staleEpoch = pc.reconcileClocks('esmeralda', { l2CurrentEpoch: 3, l1TipHeight: pc.l1HeightAtEpochStart(t, 700) });
+  assert.equal(staleEpoch.l2CurrentEpoch, 700);
+  assert.equal(staleEpoch.l2IndexerEpoch, 3, 'the raw indexer figure is kept for retrying a disclosed claim');
+  // Nothing is invented: an unread clock stays unread.
+  assert.deepEqual(pc.reconcileClocks('esmeralda', { l2CurrentEpoch: 700 }), { l2CurrentEpoch: 700, l2IndexerEpoch: 700, notes: [] });
+  assert.deepEqual(pc.reconcileClocks('esmeralda', { l1TipHeight: 9000 }), { l1TipHeight: 9000, notes: [] });
+  assert.deepEqual(pc.reconcileClocks(undefined, { l2CurrentEpoch: 1, l1TipHeight: 2 }), { l2CurrentEpoch: 1, l1TipHeight: 2, l2IndexerEpoch: 1, notes: [] });
+  // An ESTIMATE is not evidence of the epoch: it raises nothing but itself (to the epoch floor).
+  const est = pc.reconcileClocks('esmeralda', { l2CurrentEpoch: 700, l1TipHeight: pc.l1HeightAtEpochStart(t, 703), l1TipIsEstimate: true });
+  assert.equal(est.l2CurrentEpoch, 700, 'an upward-biased guess does not move the epoch');
+  const lowEst = pc.reconcileClocks('esmeralda', { l2CurrentEpoch: 700, l1TipHeight: 10, l1TipIsEstimate: true });
+  assert.equal(lowEst.l1TipHeight, pc.l1HeightAtEpochStart(t, 700), 'but a low estimate is still raised to the floor');
+});
+
+test('a mistyped --l2-epoch (or a syncing node) is refused before L1 is funded', async () => {
+  const chain = new Chain();
+  const user = party(chain, 'user');
+  const maker = party(chain, 'maker');
+  const { user: u } = records('L1_TO_L2', user, maker);
+  const typo = { ...user.ports, l2Chain: { ...user.ports.l2Chain, async currentEpoch() { return chain.epoch * 10; } } };
+  const r = await pc.executeAction(u, 'FUND_L1', typo);
+  assert.equal(r.executed, false);
+  assert.match(r.reason, /check --l2-epoch/);
+  assert.equal(user.counters.l1Sends, 0, 'the L1 wallet was never asked');
+  assert.equal(user.custody.size, 0);
+});
+
+test('atomicity: a claim approved only after the escrow expired is never broadcast, and the L1 refund is not blocked by it', async () => {
+  const chain = new Chain();
+  const { user, maker, u: u0, m } = await bothFunded(chain, { user: { autoApprove: false, requestFlow: true } });
+  const asked = await pc.executeAction(u0, 'CLAIM_L2', user.ports);
+  assert.ok(asked.awaitingApproval, 'the request waits in the wallet');
+  // The user leaves the approval sitting until the escrow has expired, then approves it.
+  while (chain.epoch < m.l2ExpiresAtEpoch) chain.mine(0, 1);
+  user.approveAll();
+  const late = await pc.executeAction(asked.record, 'CLAIM_L2', user.ports);
+  assert.equal(late.executed, false);
+  assert.match(late.reason, /was not broadcast/);
+  assert.equal(chain.disclosed.size, 0, 'the secret never reached the network');
+  // The counterparty recovers its escrow; the user's stale claim request must not trap its L1 refund.
+  const refunded = await pc.executeAction(await refresh(maker, m), 'REFUND_L2', maker.ports);
+  assert.equal(refunded.executed, true, refunded.reason);
+  let u = await refresh(user, late.record);
+  assert.equal(u.pending, undefined, 'a claim of a refunded escrow can only fail, so its marker is cleared');
+  while (chain.tip < u.l1RefundHeight) chain.mine(50);
+  u = await refresh(user, u);
+  const back = await pc.executeAction(u, 'REFUND_L1', user.ports);
+  assert.equal(back.executed, true, back.reason);
+  assert.equal(chain.l1.get(u.l1OutputHashHex).spent.by, 'REFUND');
+});
+
+test('clock agreement: the published Esmeralda activation point fits the constants, and disagreement is caught', () => {
+  const t = pc.CHAIN_TIMING.esmeralda;
+  // tari-ootle v0.50.0 release notes: "Esmeralda epoch 12951 (L1 height 1,036,080)" - the epoch's
+  // boundary block, so the epoch length really is 80. Validators enter it 100 blocks later.
+  assert.equal(12951 * t.l1BlocksPerL2Epoch, 1_036_080);
+  assert.equal(pc.l1HeightAtEpochStart(t, 12951), 1_036_180);
+  assert.equal(pc.clockAgreement(t, 12951, 1_036_180).ok, true);
+  assert.equal(pc.clockAgreement(t, 12950, 1_036_180).ok, true, 'an indexer one epoch behind is tolerated');
+  assert.equal(pc.clockAgreement(t, 12949, 1_036_180).ok, false, 'two epochs behind is not');
+  assert.equal(pc.clockAgreement(t, 12952, 1_036_180).ok, false, 'an epoch AHEAD of the L1 tip means the node is behind or the constants are wrong');
 });

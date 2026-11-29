@@ -48,7 +48,8 @@
 export class L1AmountError extends Error {}
 
 /** The one-line upstream change that makes mechanism 1 work for every HTLC output. */
-export const UPSTREAM_MINIMUM_VALUE_PROMISE_PATCH = `tari-project/tari, base_layer/wallet/src/transaction_service/service.rs, send_sha_atomic_swap_transaction:
+export const UPSTREAM_MINIMUM_VALUE_PROMISE_PATCH = `tari-project/tari v6.3.0-pre.6 (c126ebd8f0ea3ae3970d39f3dd6b4f4641dac87f; also applies to development@57766e70),
+base_layer/wallet/src/transaction_service/service.rs, send_sha_atomic_swap_transaction:
 
       tx_builder.with_recipient_spec(
           RecipientSpec::stealth(destination.clone(), amount, output_features, payment_id.clone())
@@ -56,9 +57,10 @@ export const UPSTREAM_MINIMUM_VALUE_PROMISE_PATCH = `tari-project/tari, base_lay
               .with_keys(RecipientKeys::DiffieHellmanEncrypted)
               .with_script(script)
 
-RecipientSpec::with_minimum_value_promise already exists (transaction_builder/models.rs) and
-defaults to zero; consensus already enforces the promise against the commitment. With this one
-line, any counterparty can verify an HTLC's amount from a base node read alone.`;
+RecipientSpec::with_minimum_value_promise already exists
+(base_layer/transaction_components/src/transaction_builder/models.rs) and defaults to zero; the
+builder feeds it to the range proof and metadata signature, so consensus enforces it. Full patch
+with its regression test: tools/minotari-mvp-patch/. Measured: stock v6.3.0-pre.6 promises 0.`;
 
 /** Evidence offered for the amount. The source is irrelevant: each kind is checked, not believed. */
 export type L1AmountEvidence = {

@@ -126,6 +126,21 @@ export interface CrossLayerSwapRecord {
     readonly startedAtUnixMs: number;
   };
   /**
+   * Write-ahead record that this client has handed its secret to a wallet in an L2 claim, saved
+   * BEFORE the wallet is asked. From that moment the secret must be treated as public whatever
+   * the claim's fate: a rejected, dropped, expired or never-approved claim still carried it in a
+   * transaction body, a dry run or a wallet's request queue. The only safe response is then to
+   * keep claiming until a claim commits or the escrow expires — never to fall back to "too close
+   * to claim, wait", which is right only BEFORE the first disclosure.
+   *
+   * Local only: `mergeCompanionRecord` never adopts it from an imported file.
+   */
+  readonly revealAttempt?: {
+    readonly firstAtUnixMs: number;
+    readonly attempts: number;
+    readonly lastAtUnixMs: number;
+  };
+  /**
    * The last L1 tip the local companion actually read, and when. A browser cannot read the L1
    * tip, so it may use this — only conservatively (see `conservativeL1TipEstimate`).
    */
@@ -244,6 +259,13 @@ export type SwapAction =
 export interface ChainPosition {
   readonly l2CurrentEpoch: number;
   readonly l1TipHeight: number;
+  /**
+   * The indexer's own epoch, when `l2CurrentEpoch` has been raised by an L1 cross-check
+   * (`reconcileClocks`). A raised epoch is the cautious figure for FIRST disclosure; for a claim
+   * whose secret is already out, the cautious act is to keep trying while consensus may still
+   * accept it, so that decision uses this figure.
+   */
+  readonly l2IndexerEpoch?: number;
 }
 
 export interface ActionVerdict {
@@ -299,6 +321,11 @@ export function nextAction(record: CrossLayerSwapRecord, position: ChainPosition
   const l1Refundable = position.l1TipHeight >= record.l1RefundHeight;
 
   if (record.stage === 'UNKNOWN') {
+    // An ambiguous CLAIM (from a record written before claims stopped being marked UNKNOWN) is
+    // not a funding: retrying it cannot double anything, and not retrying can lose everything.
+    if (isL1Funder && record.revealAttempt !== undefined && record.l2EscrowComponent !== undefined) {
+      return nextAction({ ...record, stage: 'BOTH_FUNDED' }, position);
+    }
     return {
       action: 'RESOLVE_UNKNOWN',
       reason:
@@ -379,6 +406,20 @@ export function nextAction(record: CrossLayerSwapRecord, position: ChainPosition
       return { action: 'WAIT', reason: 'The L2 escrow has been submitted but not confirmed.' };
     case 'BOTH_FUNDED':
       if (isL1Funder) {
+        if (record.revealAttempt !== undefined) {
+          // The secret is already out. Holding back now cannot un-disclose it; it can only
+          // guarantee the loss. Claim again for as long as consensus could still accept it.
+          const indexerEpoch = position.l2IndexerEpoch ?? position.l2CurrentEpoch;
+          if (indexerEpoch < record.l2ExpiresAtEpoch) {
+            return {
+              action: 'CLAIM_L2',
+              reason: `URGENT: your secret was already handed to the wallet in a claim (${record.revealAttempt.attempts} attempt(s)) that has not committed, so treat it as public. Claim again now, before epoch ${record.l2ExpiresAtEpoch}: once the escrow expires your counterparty can refund it AND use the secret to take your L1 output.`,
+            };
+          }
+          return l1Refundable
+            ? { action: 'REFUND_L1', reason: `Your secret was disclosed by a claim that never committed, and the L2 escrow has expired. Your counterparty can now take your L1 output with it, so recover it at once: past height ${record.l1RefundHeight} the refund races their claim.` }
+            : { action: 'WAIT', reason: `Your secret was disclosed by a claim that never committed, and the L2 escrow has expired. Your L1 output can be refunded from height ${record.l1RefundHeight}; until then your counterparty can claim it with the secret. Refund at the first block you can.` };
+        }
         if (!l2Expired && position.l2CurrentEpoch + CLAIM_L2_SAFETY_EPOCHS < record.l2ExpiresAtEpoch) {
           return { action: 'CLAIM_L2', reason: 'Claim the L2 escrow with your preimage. This publishes the preimage on L2, which is what lets your counterparty take the L1 side.' };
         }

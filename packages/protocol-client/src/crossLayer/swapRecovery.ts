@@ -30,7 +30,7 @@
  *      `nextAction` is monotonic in the position, so the extremes bound every possible answer.
  */
 
-import { CHAIN_TIMING, checkProposedTimeouts, deriveTimeouts, l1BlockSeconds, l1RefundWindowSeconds, l2EpochSeconds, CLAIM_MARGIN_FRACTION } from './atomicSwap.js';
+import { CHAIN_TIMING, checkProposedTimeouts, deriveTimeouts, l1BlockSeconds, l1HeightAtEpochStart, l1RefundWindowSeconds, l2EpochSeconds, CLAIM_MARGIN_FRACTION } from './atomicSwap.js';
 import { MAX_SYNC_GAP_BLOCKS } from './l1Companion.js';
 import type { CrossLayerEscrowState } from './escrowSubstate.js';
 import { verifyL1FundedAmount, type L1AmountEvidence, type OpeningVerifier } from './l1AmountVerification.js';
@@ -416,6 +416,10 @@ export interface ObservedChainPosition {
   readonly l2CurrentEpoch?: number;
   /** From the local L1 companion. A browser alone cannot read it. */
   readonly l1TipHeight?: number;
+  /** The indexer's unraised epoch, when `l2CurrentEpoch` was raised by `reconcileClocks`. */
+  readonly l2IndexerEpoch?: number;
+  /** The L1 node's own tip reading, unraised; absent for an estimate. The wallet builds the refund height from this. */
+  readonly l1TipReading?: number;
 }
 
 export type MissingRead = 'L2_EPOCH' | 'L1_TIP';
@@ -476,7 +480,8 @@ export function assessSwap(record: CrossLayerSwapRecord, position: ObservedChain
   const epochs = position.l2CurrentEpoch === undefined ? [0, FAR] : [position.l2CurrentEpoch];
   const tips = position.l1TipHeight === undefined ? [0, FAR] : [position.l1TipHeight];
   const verdicts: ActionVerdict[] = [];
-  for (const l2CurrentEpoch of epochs) for (const l1TipHeight of tips) verdicts.push(nextAction(record, { l2CurrentEpoch, l1TipHeight }));
+  const indexer = position.l2IndexerEpoch === undefined ? {} : { l2IndexerEpoch: position.l2IndexerEpoch };
+  for (const l2CurrentEpoch of epochs) for (const l1TipHeight of tips) verdicts.push(nextAction(record, { l2CurrentEpoch, l1TipHeight, ...indexer }));
 
   const recovery = recoveryWindow(record, position);
   const warnings = record.warnings ?? [];
@@ -700,8 +705,12 @@ export function deadlineBudget(network: 'esmeralda' | 'mainnet'): DeadlineBudget
   const block = l1BlockSeconds(timing);
   const epoch = l2EpochSeconds(timing);
   const confirmationSeconds = CROSS_LAYER_L1_CONFIRMATIONS[network] * block;
-  const derived = deriveTimeouts({ network, l1TipHeight: 0, l2CurrentEpoch: 0 });
-  const l2WindowSeconds = derived.l2ExpiresAtEpoch * epoch;
+  // A COHERENT reading, at the worst point in the epoch: the tip on the block that opened it,
+  // which leaves the least L1 time after the (epoch-aligned) L2 deadline. Readings that disagree
+  // with each other are refused by `deriveTimeouts` itself.
+  const startEpoch = 1000;
+  const derived = deriveTimeouts({ network, l1TipHeight: l1HeightAtEpochStart(timing, startEpoch), l2CurrentEpoch: startEpoch });
+  const l2WindowSeconds = (derived.l2ExpiresAtEpoch - startEpoch) * epoch;
   const l1WindowSeconds = l1RefundWindowSeconds(timing) - MAX_SYNC_GAP_BLOCKS * block;
   const margin = l1WindowSeconds - l2WindowSeconds;
   const fundL2AndFinalise = epoch;

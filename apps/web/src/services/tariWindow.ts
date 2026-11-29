@@ -1093,6 +1093,12 @@ export interface TransactionRequestHooks {
   onRequestId(requestId: string): void | Promise<void>;
   /** Called after the approval is submitted. Persist the chain id before reconciling. */
   onSubmitted(result: TariSignResult): void | Promise<void>;
+  /**
+   * Asked between APPROVED and the submit this app performs. `false` leaves the request approved
+   * but unsubmitted (reported as still pending): an approval that arrives after the step stopped
+   * being safe is never broadcast by this app.
+   */
+  mayBroadcast?(): boolean | Promise<boolean>;
 }
 
 /**
@@ -1154,6 +1160,7 @@ export async function resumeTransactionRequest(
       return { pendingRequestId: requestId };
 
     case 'APPROVED': {
+      if (hooks.mayBroadcast !== undefined && !(await hooks.mayBroadcast())) return { pendingRequestId: requestId };
       const result = await submitTransactionRequest(provider, requestId);
       await hooks.onSubmitted(result);
       return result;

@@ -6,7 +6,7 @@
  * this module, and the L1 claim path (which handles the revealed secret) is not in the web
  * bundle at all. The companion wires it in as `ports.l1Execute = executeL1Step`.
  */
-import { L1_HTLC_REFUND_BLOCKS, deriveTimeouts } from './atomicSwap.js';
+import { L1_HTLC_REFUND_BLOCKS, deriveTimeouts, CHAIN_TIMING, l1HeightAtEpochStart } from './atomicSwap.js';
 import { claimL1Htlc, fundL1Htlc, refundL1Htlc } from './l1Adapter.js';
 import { markSwapUnknown, type CrossLayerSwapRecord } from './swapLifecycle.js';
 import { timingNetworkFor } from './swapRecovery.js';
@@ -38,7 +38,23 @@ async function executeL1(
     const network = timingNetworkFor(record.network);
     const epoch = fresh.position.l2CurrentEpoch;
     if (network === undefined || epoch === undefined) return { executed: false, record, needs: 'CHAIN_READ', reason: 'The L2 epoch and network timing are needed to fix the L2 deadline at funding time.' };
-    const timeouts = deriveTimeouts({ network, l1TipHeight: tip, l2CurrentEpoch: epoch });
+    // The wallet builds the refund branch from ITS OWN height, so the deadlines are derived from the
+    // node's reading, never from a raised figure. And that reading must agree with the epoch: Ootle
+    // derives its epoch from L1, so an epoch that needs a higher L1 than the node reports means one of
+    // them is wrong (a mistyped --l2-epoch, or a node still syncing), and deadlines built on either
+    // would not mean what they say.
+    const reading = fresh.position.l1TipReading;
+    if (reading === undefined) return { executed: false, record, needs: 'CHAIN_READ', reason: 'Funding L1 needs the L1 node\'s own tip reading, not an estimate: the wallet builds its refund height from it.' };
+    const floor = l1HeightAtEpochStart(CHAIN_TIMING[network], fresh.position.l2IndexerEpoch ?? epoch);
+    if (reading < floor) {
+      return {
+        executed: false,
+        record,
+        needs: 'CHAIN_READ',
+        reason: `L2 epoch ${fresh.position.l2IndexerEpoch ?? epoch} needs the L1 chain at height ${floor} or more, but your node reports ${reading}. Either the epoch is wrong (check --l2-epoch against the indexer) or the node is behind. Nothing was funded.`,
+      };
+    }
+    const timeouts = deriveTimeouts({ network, l1TipHeight: reading, l2CurrentEpoch: epoch });
     await markPending();
     const sent = await attempt(() => fundL1Htlc(l1, { address: record.counterpartyL1Address, amountMicroRaw: record.l1MicroAmount, feePerGramRaw: ports.l1FeePerGramRaw }));
     if (!sent.ok) {

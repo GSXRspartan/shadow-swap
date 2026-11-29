@@ -158,6 +158,8 @@ export interface EscrowClaimInput {
   readonly currentEpoch: number;
   /** The terms this trade agreed, checked against the escrow before anything is revealed. */
   readonly expected: { readonly hashLockHex: string; readonly amountRaw: string; readonly resourceAddress: string };
+  /** The secret already left this device in an earlier claim (`record.revealAttempt`): retry without the pre-disclosure margin. */
+  readonly alreadyRevealed?: boolean;
 }
 
 /**
@@ -187,7 +189,14 @@ export async function buildEscrowClaim(input: EscrowClaimInput, secretHex: strin
   if (escrow.resourceAddress !== input.expected.resourceAddress || BigInt(escrow.amountRaw) < BigInt(input.expected.amountRaw) || escrow.balanceRaw !== escrow.amountRaw) {
     throw new EscrowCallRefusal('The escrow does not hold the agreed asset and amount. Nothing was revealed.');
   }
-  if (epoch + CLAIM_L2_SAFETY_EPOCHS >= escrow.expiresAtEpoch) {
+  if (input.alreadyRevealed === true) {
+    // The secret already left this device in an earlier claim. The margin protected a secret that
+    // is no longer secret; withholding a retry now would only guarantee the loss. Consensus is
+    // the judge of the deadline, so only an escrow that is unambiguously expired is refused.
+    if (epoch >= escrow.expiresAtEpoch) {
+      throw new EscrowCallRefusal(`The escrow expired at epoch ${escrow.expiresAtEpoch} (it is epoch ${epoch}); a claim can no longer commit. Recover your L1 output at its refund height.`);
+    }
+  } else if (epoch + CLAIM_L2_SAFETY_EPOCHS >= escrow.expiresAtEpoch) {
     throw new EscrowCallRefusal(
       `The escrow expires at epoch ${escrow.expiresAtEpoch} and it is epoch ${epoch}: too close to claim without risking a failed claim that discloses your secret. Nothing was revealed.`,
     );

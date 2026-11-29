@@ -26,7 +26,7 @@
 import { buildEscrowClaim, buildEscrowFund, buildEscrowRefund, type EscrowCall } from './escrowCalls.js';
 import type { CrossLayerEscrowState } from './escrowSubstate.js';
 import type { L1AtomicSwapTransport } from './l1Adapter.js';
-import { CHAIN_TIMING, l1BlockSeconds } from './atomicSwap.js';
+import { CHAIN_TIMING, l1BlockSeconds, reconcileClocks } from './atomicSwap.js';
 import { markSwapUnknown, type CrossLayerSwapRecord, type SwapAction } from './swapLifecycle.js';
 import {
   applyL1Observation,
@@ -54,8 +54,15 @@ export type WalletSubmission =
 /** The L2 signing boundary: the user's own wallet, through its approval UI. */
 export interface L2WalletPort {
   submitEscrowCall(call: EscrowCall, context: { readonly swapId: string; readonly network: string }): Promise<WalletSubmission>;
-  /** Resumes an earlier request by id: never creates a new one, never broadcasts twice. */
-  resume(requestId: string): Promise<WalletSubmission>;
+  /**
+   * Resumes an earlier request by id: never creates a new one, never broadcasts twice.
+   *
+   * `mayBroadcast: false` means: if the user has APPROVED it but it has not been submitted, do not
+   * submit it now — report it as still awaiting. With a request-based wallet (the extension, the
+   * web wallet) the dApp performs the submit after approval, so this is the last moment a claim
+   * approved too late can be kept off the network.
+   */
+  resume(requestId: string, options?: { readonly mayBroadcast?: boolean }): Promise<WalletSubmission>;
 }
 
 /** Fresh L2 reads. Every method may throw on an outage; callers treat that as "not read". */
@@ -134,6 +141,14 @@ export interface RefreshResult {
 }
 
 const L2_ACTIONS: readonly ExecutableAction[] = ['FUND_L2', 'CLAIM_L2', 'REFUND_L2'];
+
+/**
+ * How long a submitted L2 SPEND may be unknown to the network before it is treated as dropped and
+ * may be sent again. Short against Esmeralda's ~40-minute epoch so a dropped claim can still be
+ * retried inside the window it was checked against; long against indexer lag, so an ordinary
+ * second click still resumes the first request.
+ */
+export const SPEND_RESUBMIT_AFTER_MS = 10 * 60 * 1000;
 const SPENDS: readonly ExecutableAction[] = ['CLAIM_L2', 'REFUND_L2', 'CLAIM_L1', 'REFUND_L1'];
 
 export async function attempt<T>(f: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
@@ -155,9 +170,20 @@ export async function refreshSwap(input: CrossLayerSwapRecord, ports: ExecutorPo
   const epoch = await attempt(() => ports.l2Chain.currentEpoch());
   const tip = ports.l1 === undefined ? undefined : await attempt(() => ports.l1!.tipHeight());
   const estimate = ports.l1 === undefined ? ports.l1TipEstimate?.(record) : undefined;
-  const position: ObservedChainPosition = {
+  // Each chain bounds the other: Ootle's epoch IS an L1 height. A fresh epoch read raises a stale
+  // or extrapolated L1 tip, and a fresh L1 tip raises a lagging indexer's epoch. Both raises are
+  // the cautious direction for funding and first disclosure; the indexer's own epoch is kept for
+  // the one decision where caution points the other way (retrying a claim already disclosed).
+  const clocks = reconcileClocks(timingNetworkFor(record.network), {
     ...(epoch.ok && epoch.value !== undefined ? { l2CurrentEpoch: epoch.value } : {}),
-    ...(tip !== undefined && tip.ok ? { l1TipHeight: tip.value } : estimate !== undefined ? { l1TipHeight: estimate } : {}),
+    ...(tip !== undefined && tip.ok ? { l1TipHeight: tip.value } : estimate !== undefined ? { l1TipHeight: estimate, l1TipIsEstimate: true } : {}),
+  });
+  notes.push(...clocks.notes);
+  const position: ObservedChainPosition = {
+    ...(clocks.l2CurrentEpoch === undefined ? {} : { l2CurrentEpoch: clocks.l2CurrentEpoch }),
+    ...(clocks.l1TipHeight === undefined ? {} : { l1TipHeight: clocks.l1TipHeight }),
+    ...(clocks.l2IndexerEpoch === undefined ? {} : { l2IndexerEpoch: clocks.l2IndexerEpoch }),
+    ...(tip !== undefined && tip.ok ? { l1TipReading: tip.value } : {}),
   };
   if (tip !== undefined && tip.ok) record = { ...record, l1TipObservation: { height: tip.value, atUnixMs: now() } };
   if (!epoch.ok) notes.push(`L2 epoch not read: ${epoch.error}`);
@@ -244,8 +270,10 @@ async function resolvePending(record: CrossLayerSwapRecord, escrow: CrossLayerEs
     void _p;
     return { ...rest, updatedAtUnixMs: (ports.now ?? Date.now)() } as CrossLayerSwapRecord;
   };
-  if (p.action === 'CLAIM_L2' && escrow?.status === 'Claimed') return clear(record);
-  if (p.action === 'REFUND_L2' && escrow?.status === 'Refunded') return clear(record);
+  // Once the escrow is settled EITHER way, no L2 spend of it is still in flight that matters: a
+  // claim of a refunded escrow (or a refund of a claimed one) can only fail. Keeping the marker
+  // would block the L1 funder's own refund behind a request that will never resolve.
+  if ((p.action === 'CLAIM_L2' || p.action === 'REFUND_L2') && escrow !== undefined && escrow.status !== 'Funded') return clear(record);
   if (p.action === 'FUND_L2' && record.l2EscrowComponent !== undefined) return clear(record);
   if ((p.action === 'CLAIM_L1' || p.action === 'REFUND_L1') && (record.stage === 'L1_REFUNDED' || record.stage === 'SETTLED')) return clear(record);
   if (p.action === 'FUND_L1' && record.l1OutputHashHex !== undefined) return clear(record);
@@ -254,6 +282,13 @@ async function resolvePending(record: CrossLayerSwapRecord, escrow: CrossLayerEs
   if (txId !== undefined && L2_ACTIONS.includes(p.action)) {
     const status = await attempt(() => ports.l2Chain.transactionStatus(txId));
     if (status.ok && status.value === 'REJECTED') return clear(record);
+    // A SPEND the network has never heard of, long after it was handed over, was dropped (an
+    // expired validity window, a wallet that never broadcast). Re-sending a spend cannot double
+    // anything — a second claim or refund of the same escrow is refused by the template — whereas
+    // waiting on a dead request forever can let a deadline pass. A FUNDING is never cleared this
+    // way: a second one would be a second escrow.
+    const age = (ports.now ?? Date.now)() - p.startedAtUnixMs;
+    if (status.ok && status.value === 'NOT_FOUND' && SPENDS.includes(p.action) && age > SPEND_RESUBMIT_AFTER_MS) return clear(record);
   }
   return record;
 }
@@ -278,8 +313,20 @@ export async function executeAction(input: CrossLayerSwapRecord, approved: Execu
       return { executed: false, record, assessment, reason: `A ${record.pending.action} submission is still in flight. It must be resolved before anything else is done.` };
     }
     if (L2_ACTIONS.includes(approved) && record.pending.requestId !== undefined && ports.l2Wallet !== undefined) {
-      const resumed = await attempt(() => ports.l2Wallet!.resume(record.pending!.requestId!));
+      // A request approved LATE must not be broadcast into a position where it can only fail: a
+      // claim after expiry discloses the secret for nothing; a funding after its window would
+      // escrow against deadlines that no longer hold. A refund is always fine to broadcast.
+      const mayBroadcast = approved === 'REFUND_L2' || assessment.action === approved;
+      const resumed = await attempt(() => ports.l2Wallet!.resume(record.pending!.requestId!, { mayBroadcast }));
       if (!resumed.ok) return { executed: false, record, reason: `The wallet could not be asked about request ${record.pending.requestId}: ${resumed.error}. Nothing was resubmitted.` };
+      if (!mayBroadcast && resumed.value.status === 'AWAITING_APPROVAL') {
+        return {
+          executed: false,
+          record,
+          assessment,
+          reason: `Request ${record.pending.requestId} was not broadcast: ${approved} is no longer safe (${assessment.reason}). Decline it in your wallet.`,
+        };
+      }
       return finishL2(record, approved, resumed.value, [], ports);
     }
     if (!SPENDS.includes(approved)) {
@@ -300,7 +347,13 @@ export async function executeAction(input: CrossLayerSwapRecord, approved: Execu
   }
 
   const markPending = async (requestId?: string): Promise<void> => {
-    record = { ...record, pending: { action: approved, startedAtUnixMs: now(), ...(requestId === undefined ? {} : { requestId }) }, updatedAtUnixMs: now() };
+    // A claim is recorded as a DISCLOSURE before the wallet sees it: whatever happens next, the
+    // secret has left this client, and every later decision must know that.
+    const reveal =
+      approved === 'CLAIM_L2'
+        ? { revealAttempt: { firstAtUnixMs: record.revealAttempt?.firstAtUnixMs ?? now(), attempts: (record.revealAttempt?.attempts ?? 0) + 1, lastAtUnixMs: now() } }
+        : {};
+    record = { ...record, ...reveal, pending: { action: approved, startedAtUnixMs: now(), ...(requestId === undefined ? {} : { requestId }) }, updatedAtUnixMs: now() };
     await ports.store.save(record);
   };
 
@@ -320,6 +373,14 @@ export async function executeAction(input: CrossLayerSwapRecord, approved: Execu
       await markPending();
       const submitted = await attempt(() => ports.l2Wallet!.submitEscrowCall(call, { swapId: record.swapId, network: record.network }));
       if (!submitted.ok) {
+        if (SPENDS.includes(approved)) {
+          // A spend is idempotent on chain, so ambiguity must not freeze it: the escrow's own
+          // status (read on every refresh) says whether it happened, and a resend is harmless.
+          // Freezing a CLAIM here would be the failure this protocol most needs to avoid: the
+          // secret may be out, and the deadline keeps running.
+          await ports.store.save(record);
+          return { executed: false, record, reason: `The wallet call failed ambiguously (${submitted.error}). ${approved === 'CLAIM_L2' ? 'Your secret may have been sent: ' : ''}read the escrow and, if it is still unclaimed, ${approved === 'CLAIM_L2' ? 'claim again at once' : 'send it again'}. A second ${approved === 'CLAIM_L2' ? 'claim' : 'refund'} cannot pay twice.` };
+        }
         // Ambiguous: the wallet may have broadcast it. Recorded as UNKNOWN; the next refresh decides.
         record = markSwapUnknown(record, `The ${approved} request`, now());
         await ports.store.save(record);
@@ -400,8 +461,11 @@ async function buildL2Call(record: CrossLayerSwapRecord, action: 'FUND_L2' | 'CL
       escrow,
       accountAddress: ports.l2Account,
       ownPublicKeyHex: ports.l2PublicKeyHex,
-      currentEpoch: epoch,
+      // First disclosure is checked against the RAISED epoch (the cautious figure); a retry of a
+      // secret already out is checked against the indexer's own (keep trying while it can land).
+      currentEpoch: record.revealAttempt === undefined ? epoch : (fresh.position.l2IndexerEpoch ?? epoch),
       expected: { hashLockHex: record.hashLockHex, amountRaw: record.l2RawAmount, resourceAddress: record.l2ResourceAddress },
+      alreadyRevealed: record.revealAttempt !== undefined,
     },
     secret,
   );
@@ -421,6 +485,14 @@ async function finishL2(record: CrossLayerSwapRecord, action: ExecutableAction, 
     next = { ...rest, updatedAtUnixMs: now() } as CrossLayerSwapRecord;
     await ports.store.save(next);
     return { executed: false, record: next, reason: `You declined it in the wallet: ${outcome.reason}. Nothing was submitted.` };
+  }
+  if (outcome.status === 'UNKNOWN' && SPENDS.includes(action)) {
+    // Not a funding: keep the stage, and drop a request id the wallet no longer recognises so the
+    // next attempt can create a fresh request instead of resuming a dead one.
+    const keep = outcome.requestId !== undefined && outcome.requestId !== record.pending?.requestId ? { requestId: outcome.requestId } : {};
+    next = { ...record, pending: { action, startedAtUnixMs: record.pending?.startedAtUnixMs ?? now(), ...keep }, updatedAtUnixMs: now() } as CrossLayerSwapRecord;
+    await ports.store.save(next);
+    return { executed: false, record: next, reason: `${outcome.reason} The escrow's own status decides what happened; if it is still unclaimed, try again — a second ${action === 'CLAIM_L2' ? 'claim' : 'spend'} cannot pay twice.` };
   }
   if (outcome.status === 'UNKNOWN') {
     next = markSwapUnknown({ ...record, ...(outcome.requestId === undefined ? {} : { pending: { action, startedAtUnixMs: now(), requestId: outcome.requestId } }) } as CrossLayerSwapRecord, `The ${action} request`, now());

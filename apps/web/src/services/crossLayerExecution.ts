@@ -51,9 +51,13 @@ export function escrowOperation(call: EscrowCall, wallet: WalletView, account: s
 }
 
 export function createWebL2WalletPort(provider: TariProvider, wallet: WalletView, account: string): L2WalletPort {
-  const resume = async (requestId: string): Promise<WalletSubmission> => {
+  const resume = async (requestId: string, options?: { readonly mayBroadcast?: boolean }): Promise<WalletSubmission> => {
     try {
-      const r = await resumeTransactionRequest(provider, requestId, { onRequestId: () => undefined, onSubmitted: () => undefined });
+      const r = await resumeTransactionRequest(provider, requestId, {
+        onRequestId: () => undefined,
+        onSubmitted: () => undefined,
+        ...(options?.mayBroadcast === false ? { mayBroadcast: () => false } : {}),
+      });
       if ('pendingRequestId' in r) return { status: 'AWAITING_APPROVAL', requestId };
       return { status: 'SUBMITTED', transactionId: r.transactionId, requestId };
     } catch (e) {
