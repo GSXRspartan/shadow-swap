@@ -362,6 +362,18 @@ async function buildL2Call(record: CrossLayerSwapRecord, action: 'FUND_L2' | 'CL
     }
     const tip = fresh.position.l1TipHeight;
     if (tip === undefined) throw new Error('The L1 tip could not be read, so the deadlines cannot be re-checked before you commit. Connect the L1 companion.');
+    // Where the tip is an EXTRAPOLATION rather than a reading (a browser, which cannot see
+    // Minotari), it must be a recent one. The estimate is biased upward, but over a long gap the
+    // uncertainty exceeds the margin it is being checked against.
+    if (ports.l1 === undefined) {
+      const obs = record.l1TipObservation;
+      const tipAge = obs === undefined ? Number.POSITIVE_INFINITY : (ports.now ?? Date.now)() - obs.atUnixMs;
+      if (!Number.isFinite(tipAge) || tipAge < 0 || tipAge > L1_TIP_FUNDING_MAX_AGE_MS) {
+        throw new Error(
+          `The L1 tip here is extrapolated from a reading ${Number.isFinite(tipAge) ? `${Math.round(tipAge / 60000)} minutes` : 'never'} taken, and committing a leg needs one from the last ${L1_TIP_FUNDING_MAX_AGE_MS / 60000} minutes. Run the L1 companion's \`status\` against this trade and import the record it writes, then fund.`,
+        );
+      }
+    }
     const window = fundingWindowCheck(record, { l2CurrentEpoch: epoch, l1TipHeight: tip });
     if (!window.safe) throw new Error(window.reason);
     return buildEscrowFund({
@@ -445,11 +457,27 @@ export const L1_TIP_OBSERVATION_MAX_AGE_MS = 30 * 60 * 1000;
 export const L1_EVIDENCE_MAX_AGE_MS = L1_TIP_OBSERVATION_MAX_AGE_MS;
 
 /**
- * An L1 tip estimate for a client with no L1 reader, biased UPWARD: the companion's last read,
- * plus every block that could have been mined since at the network's target rate, plus a
- * margin. A higher tip only ever makes a deadline check stricter (less L1 time left), so an
- * estimate can refuse a step that was safe but never permit one that was not. Older than
- * `L1_TIP_OBSERVATION_MAX_AGE_MS`, or with no read at all, it is `undefined`.
+ * How much faster than its target rate the L1 chain is assumed capable of running.
+ *
+ * This factor is the whole reason the estimate is safe. Extrapolating at the TARGET rate would
+ * be an under-estimate whenever difficulty lags and blocks come fast — and a tip estimate that
+ * is too LOW is the dangerous direction: it makes the refund height look further away than it
+ * is, so a deadline check that should fail can pass. Proof-of-work block intervals are
+ * exponentially distributed and difficulty adjusts with a lag, so a sustained 2x is possible
+ * over the minutes this estimate is allowed to cover.
+ */
+export const L1_TIP_SPEED_FACTOR = 2;
+
+/**
+ * An L1 tip estimate for a client with no L1 reader: the companion's last reading, plus every
+ * block that could have been mined since at `L1_TIP_SPEED_FACTOR` times the target rate, plus a
+ * margin. Over-estimating the tip only ever makes a deadline check stricter (less L1 time left),
+ * so this can refuse a step that was in fact safe, and cannot permit one that was not.
+ *
+ * `undefined` with no reading, or past `L1_TIP_OBSERVATION_MAX_AGE_MS`: beyond that the
+ * extrapolation is wider than the margins it would be checked against, so there is nothing
+ * honest to say. Committing a leg additionally needs a much fresher reading
+ * (`L1_TIP_FUNDING_MAX_AGE_MS`), because an estimate is never a substitute for looking.
  */
 export function conservativeL1TipEstimate(record: CrossLayerSwapRecord, nowMs: number, marginBlocks = 2): number | undefined {
   const obs = record.l1TipObservation;
@@ -459,5 +487,16 @@ export function conservativeL1TipEstimate(record: CrossLayerSwapRecord, nowMs: n
   if (!Number.isFinite(age) || age < 0 || age > L1_TIP_OBSERVATION_MAX_AGE_MS) return undefined;
   if (!Number.isSafeInteger(obs.height) || obs.height <= 0) return undefined;
   const block = l1BlockSeconds(CHAIN_TIMING[network]);
-  return obs.height + Math.ceil(age / 1000 / block) + marginBlocks;
+  return obs.height + Math.ceil((age / 1000 / block) * L1_TIP_SPEED_FACTOR) + marginBlocks;
 }
+
+/**
+ * How old the L1 tip reading may be at the moment a leg is COMMITTED.
+ *
+ * Deliberately far tighter than the display bound. Funding the L2 escrow is the irreversible
+ * step whose safety depends on how much L1 time is left, and an extrapolation over half an hour
+ * spans ~120 Esmeralda blocks even before the speed factor — wider than the margins it is being
+ * checked against. So the committing step requires a reading taken minutes ago, not an estimate
+ * stretched across the window it is meant to measure.
+ */
+export const L1_TIP_FUNDING_MAX_AGE_MS = 5 * 60 * 1000;

@@ -584,13 +584,25 @@ test('a browser funds L2 against the companion\'s recorded tip only while it is 
   const { l1: _l1, l1Execute: _x, ...browser } = user.ports;
 
   assert.equal(pc.conservativeL1TipEstimate(u, 1_000), chain.tip + 2, 'margin applied even at age zero');
-  assert.equal(pc.conservativeL1TipEstimate(u, 1_000 + 60_000), chain.tip + 2 + 2, '60s at 30s blocks adds two blocks');
+  // 60s at 30s blocks is 2 blocks at the target rate; the estimate assumes the chain could run
+  // at L1_TIP_SPEED_FACTOR times that, because a tip estimate that is too LOW is the dangerous
+  // direction (it makes the refund height look further away than it is).
+  assert.equal(pc.conservativeL1TipEstimate(u, 1_000 + 60_000), chain.tip + 2 * pc.L1_TIP_SPEED_FACTOR + 2);
+  assert.ok(pc.L1_TIP_SPEED_FACTOR >= 2);
   assert.equal(pc.conservativeL1TipEstimate(u, 1_000 + pc.L1_TIP_OBSERVATION_MAX_AGE_MS + 1), undefined, 'stale reads are not used');
   assert.equal(pc.conservativeL1TipEstimate({ ...u, l1TipObservation: undefined }, 1_000), undefined);
 
   const stale = await pc.executeAction(u, 'FUND_L2', { ...browser, now: () => 1_000 + pc.L1_TIP_OBSERVATION_MAX_AGE_MS + 1, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, 1_000 + pc.L1_TIP_OBSERVATION_MAX_AGE_MS + 1) });
   assert.equal(stale.executed, false, 'no fresh L1 tip, no funding');
   assert.equal(chain.escrows.size, 0);
+  // An extrapolation is allowed for DISPLAY for half an hour, but committing a leg needs a
+  // reading from the last few minutes: beyond that the uncertainty exceeds the margin.
+  const justPastFunding = 1_000 + pc.L1_TIP_FUNDING_MAX_AGE_MS + 1;
+  const tooOldToCommit = await pc.executeAction(u, 'FUND_L2', { ...browser, now: () => justPastFunding, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, justPastFunding) });
+  assert.equal(tooOldToCommit.executed, false);
+  assert.match(tooOldToCommit.reason, /extrapolated from a reading/);
+  assert.equal(chain.escrows.size, 0);
+  assert.ok(pc.L1_TIP_FUNDING_MAX_AGE_MS < pc.L1_TIP_OBSERVATION_MAX_AGE_MS);
   const fresh = await pc.executeAction(u, 'FUND_L2', { ...browser, l1TipEstimate: (r) => pc.conservativeL1TipEstimate(r, 1_000) });
   assert.equal(fresh.executed, true, fresh.reason);
   assert.equal(chain.escrows.size, 1);
