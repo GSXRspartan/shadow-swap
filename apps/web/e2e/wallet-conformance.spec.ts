@@ -769,26 +769,30 @@ test('availability: a provider that never answers does not hang the page', async
   expect(body).not.toMatch(/transaction failed/i);
 });
 
-test('the connector script is shipped unconditionally and the effective CSP permits it', async ({ page }) => {
-  // The served document, not the source file: this proves the built artifact
-  // carries the tag and that the policy a browser applies to it allows the
-  // origin. A browser enforces the meta CSP AND the response-header CSP as an
-  // INTERSECTION, so a narrower copy in either place silently blocks the
-  // embedded placement even when the other is correct.
+test('no third-party script is loaded at page load, and the effective CSP still permits the wallet origin', async ({ page }) => {
+  // SUPERSEDES "the connector script is shipped unconditionally". The connector used to be a
+  // hard tag on every page, which made a retiring third-party host an unconditional runtime
+  // dependency — and, in a sandbox that cannot reach it, a page-load console error. It is now
+  // loaded by `lib/walletTransport.ts` only when the page is framed by a trusted wallet origin,
+  // and from that origin, so a self-hosted wallet works and a dead host breaks nothing.
+  //
+  // What still has to hold, and is checked here: the POLICY must keep permitting that origin,
+  // because a browser enforces the meta CSP and the response-header CSP as an INTERSECTION, and
+  // a narrower copy in either place would silently block the embedded placement.
   const violations: string[] = [];
   page.on('console', (m) => {
     if (m.type() === 'error' && /Content Security Policy|Refused to/i.test(m.text())) violations.push(m.text());
   });
   await mockIndexer(page);
   await page.goto('/pools');
-  const tagCount = await page.locator('script[src="https://universe.tari.mw/tari-connector.js"]').count();
-  expect(tagCount, 'the connector must be included exactly once, unconditionally').toBe(1);
+
+  const external = await page.locator('script[src^="http"]').count();
+  expect(external, 'a top-level page must load no third-party script').toBe(0);
 
   const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
-  expect(csp).toMatch(/script-src[^;]*https:\/\/universe\.tari\.mw/);
+  expect(csp, 'the wallet origin must stay permitted, or the embedded placement cannot load its bridge').toMatch(/script-src[^;]*https:\/\/universe\.tari\.mw/);
+  expect(csp, 'no wildcard may appear in the policy').not.toMatch(/\*/);
 
-  // And nothing the page loads is refused by the policy. A CSP violation would
-  // surface as a console error naming the directive.
   await page.waitForTimeout(1_000);
   expect(violations, `the CSP blocked a page resource:\n${violations.join('\n')}`).toEqual([]);
 });

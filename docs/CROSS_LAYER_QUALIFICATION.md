@@ -241,12 +241,17 @@ that file.
 | web production build | clean; **no third-party script** in the built page |
 | release hygiene (tracked files + bundle) | clean (666 tracked files) |
 | Layout overflow, `/` and `/market`, 1440 and 390 px | 0 |
+| Playwright e2e, chromium-desktop + mobile | **188 passed, 2 failed, 8 skipped** (was 186/4) |
 
 **Not run, and why:**
 - Anything needing a live wallet, base node, walletd or Sapient — see the operator runbook.
 - A live read of Esmeralda's version: the sandbox's egress proxy refuses the indexer with
   HTTP 403. It is a policy denial, not a transient failure, so it was reported rather than
   retried. It does not gate publication (§3a).
-- Playwright e2e: unchanged from the previous run (186 passed; 4 failures that need the live
-  indexer and fail identically on the base commit).
+Playwright e2e was re-run and **improved**: **188 passed, 2 failed, 8 skipped** (was 186/4).
+Both remaining failures are the same test on two viewports — it needs a live Esmeralda indexer,
+which the sandbox proxy refuses, and it fails identically on the base commit. The two that
+stopped failing are the console-error check (the removed third-party script was itself the
+source of the page-load error in a sandbox that cannot reach that host) and the connector test,
+which was rewritten to assert the new, narrower property.
 - `cargo clippy` on `audit_engine_tests` — CI does not clippy that crate either.
