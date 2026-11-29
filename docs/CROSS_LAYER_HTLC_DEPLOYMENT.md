@@ -154,13 +154,29 @@ would publish, and derives the hashes with v0.57.0's own functions. Measured 202
 
 **One artifact, one address, both cohorts.** The operator does not need to know which engine
 version Esmeralda is running before building or publishing; the address is the same either way.
-What remains version-specific is EXECUTION semantics, which the engine suite pins against
-v0.50.1 only (§7).
+Execution semantics are now pinned on both as well (§6b).
+
+## 6b. Behaviour (h01–h12) on BOTH cohorts, against the exact published bytes
+
+Admission is not behaviour. The same test file (`audit_engine_tests/tests/cross_layer_htlc.rs`;
+`audit_engine_tests_057/tests/` symlinks it) runs on each engine, in two modes: compiled from the one
+`lib.rs`, and — with `CROSS_LAYER_HTLC_PUBLISHED_WASM` set — loading the exact walletd-optimised bytes
+through that engine's own publication admission instead of compiling anything. Measured 2026-11-29:
+
+| Engine | From source | Exact published bytes `516bad50…` |
+|---|---|---|
+| v0.50.1 (`0b3f364d`) | **12/12** | **12/12** |
+| v0.57.0 (`015986c1`) | **12/12** | **12/12** |
+
+Negative controls (so a pass cannot be vacuous): a wrong `CROSS_LAYER_HTLC_PUBLISHED_SHA256` fails
+before anything runs, and a truncated WASM is refused by v0.57.0's admission. Upstream 0.56.0's
+"read-only vault operations require scope" change is covered: `terms()` reads the escrow vault from
+its own component, and h01–h12 call it.
 
 ## 7. Network compatibility
 
 | Network or version | Status |
 |---|---|
 | Esmeralda `V049_RESET` generation (v0.50.1 cohort; repository accepted indexers up to 0.55 as the same generation) | Target. Built and engine-tested on this cohort. |
-| **Ootle v0.57.0** (latest tag, 2026-11-27) | **Admission verified** (§6a): the published bytes pass v0.57.0's own publication path and derive the same address. The template source now builds against BOTH cohorts, because the `with_upgrade_rule(UpdateRule::Locked)` call was removed — it was a no-op restating the default on v0.50.1 (`upgrade_rule` is initialised to `Locked`) and the method no longer exists on v0.57.0, where `create()` passes `Locked` itself and `rules_updater` also defaults to `Locked`. Immutability is therefore unchanged on both. **Still open:** the engine behaviour suite (h01–h12) runs against v0.50.1 only, so execution semantics on a 0.57 network are not pinned by test. |
+| **Ootle v0.57.0** (latest tag, 2026-11-27) | **Admission AND behaviour verified** (§6a, §6b): the published bytes pass v0.57.0's own publication path, derive the same address, and pass h01–h12 executed by the v0.57.0 engine. The template source now builds against BOTH cohorts, because the `with_upgrade_rule(UpdateRule::Locked)` call was removed — it was a no-op restating the default on v0.50.1 (`upgrade_rule` is initialised to `Locked`) and the method no longer exists on v0.57.0, where `create()` passes `Locked` itself and `rules_updater` also defaults to `Locked`. Immutability is therefore unchanged on both. |
 | Mainnet | **Not qualified. Do not publish.** |

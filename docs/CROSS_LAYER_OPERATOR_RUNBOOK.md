@@ -6,6 +6,9 @@ Esmeralda, including both independent refunds.
 **Nothing in this file has been executed.** No template was published, no funds moved, and
 mainnet is out of scope throughout. Steps 6 and later move real testnet value.
 
+**For the shortest path to a first live swap, follow `docs/FIRST_LIVE_SWAP.md`.** This file keeps the
+detail and the failure handling it refers to.
+
 Conventions: **WSL** blocks are bash (Ubuntu); **PS** blocks are PowerShell on the Windows host.
 The Rust and template work must happen in WSL — `wasmer-compiler-cranelift` refuses to build on
 Windows.
@@ -29,7 +32,7 @@ pnpm install --frozen-lockfile
 cd $env:USERPROFILE\.tari\ootle\shadow-swap-esmeralda-live
 .\walletd.exe
 #   2. Minotari console wallet (L1) with gRPC ENABLED (it is off by default)
-minotari_console_wallet --grpc-address 127.0.0.1:18143
+minotari_console_wallet --network esmeralda --grpc-address /ip4/127.0.0.1/tcp/18143   # a multiaddr, not host:port
 #   3. A Minotari base node, gRPC on 18142 (its default)
 minotari_node
 ```
@@ -66,6 +69,17 @@ CROSS_LAYER_HTLC_EXPECT_SHA256=$(sha256sum artifacts/cross_layer_htlc.wasm | cut
 ```
 
 Expect h01–h12 green (12/12) and p01 green.
+
+Then run the behaviour suite on the cohort **the network runs**, against the exact bytes walletd
+will publish (produced by step 3's `--out`): `audit_engine_tests` for indexer 0.50–0.55,
+`audit_engine_tests_057` for 0.56/0.57 (`node tools/l1-companion/check-network.mjs` reports it):
+
+```bash
+# WSL
+CROSS_LAYER_HTLC_PUBLISHED_WASM=$PWD/artifacts/cross_layer_htlc.published.wasm \
+CROSS_LAYER_HTLC_PUBLISHED_SHA256=516bad5004b8dcb61db8763a6b1bb11289f9a3d486edf42c4d54900b432b3660 \
+  cargo +1.97.1 test --locked --manifest-path audit_engine_tests_057/Cargo.toml --test cross_layer_htlc
+```
 
 ## 3. Predict the published bytes and the template address
 
@@ -256,10 +270,32 @@ Three ways forward, best first:
    handoff.)
 3. **Do not proceed.** Both legs remain refundable; nothing is lost by stopping here.
 
+## 11a. If the indexer version is refused
+
+`check-network.mjs` prints `REFUSED by this build` when the official indexers run a version this
+build has never been verified against — expected if Esmeralda has moved to 0.56 or 0.57. The app
+then refuses the indexer, so nothing can be read or funded. Do **not** work around it; verify it:
+
+1. Confirm it is the same generation: `/info` reports `network: esmeralda`, and a known V049
+   substate still reads (the Pool component recorded in `protocolDeployment.ts`):
+   `curl -s https://esme-indexer-a.ootle.tari.com/substates/<that component address> | head -c 300`.
+   Upstream's notes for 0.56.0 and 0.57.0 announce no reset and an unchanged CBOR encoding, which
+   is what this checks.
+2. Run the contract behaviour suite on `audit_engine_tests_057` (step 2) — 12/12 expected.
+3. Only then add the minor to `classifyIndexerVersion` in `apps/web/src/lib/ootleCohort.ts`
+   (beside the 0.55 entry, same `V049_RESET` / `CBOR_VALUES`), with the date and what you
+   observed, run `pnpm --filter @tari-ootle/web run test`, and commit it.
+
 ## 12. Safety rules that apply throughout
 
 - Never pass `--submit --i-have-authorisation` without having decided to publish.
 - The companion refuses any network but a testnet, and talks only to loopback.
 - The sealed secret file is the only durable copy of an unrevealed preimage. Losing it costs the
   trade, not the funds: both refunds still work.
+- Approve wallet requests promptly. A claim approved after its escrow expired is no longer
+  submitted by Shadow Swap, but a wallet that broadcasts on approval by itself cannot be stopped.
+- If a claim of yours fails after you approved it, **claim again at once**: treat the secret as
+  public. Shadow Swap will keep offering the claim until the escrow expires.
+- Use a secret passphrase you use nowhere else: a wallet's connector script runs in the page you
+  type it into.
 - Mainnet is unqualified. Do not point any of this at it.
