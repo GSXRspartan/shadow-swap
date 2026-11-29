@@ -12,6 +12,10 @@ below is a **command for a human operator**, not a claimed result.
 
 | Area | Where |
 |---|---|
+| **L1 amount verification** — minimum value promise (consensus-bound to the commitment) or a verified commitment opening; nothing else counts | `crossLayer/l1AmountVerification.ts`; enforced in `applyL1Observation` and again at `FUND_L2` |
+| **Imported companion records are merged, never applied** — terms must match, cannot start a trade or move the L2 side | `crossLayer/companionRecord.ts` |
+| **Conservative L1 tip** — upward-biased extrapolation, and a committing step needs a recent reading | `settlementExecutor.conservativeL1TipEstimate`, `L1_TIP_FUNDING_MAX_AGE_MS` |
+| **Wallet transport** — Sapient extension, Web Tari Universe (framed), WalletConnect for Sapient Android; connector loaded only from a trusted framing origin | `apps/web/src/lib/walletTransport.ts` |
 | Lifecycle, refund paths for every committed leg, partial-position safety | `packages/protocol-client/src/crossLayer/swapLifecycle.ts`, `swapRecovery.ts` |
 | Transaction preparation for the L2 escrow (fund, claim, refund) | `crossLayer/escrowCalls.ts` |
 | Execution of every action through a signing boundary; write-ahead `pending`; resume by wallet request id; UNKNOWN on ambiguous failure | `crossLayer/settlementExecutor.ts` |
@@ -73,72 +77,151 @@ Times in seconds, from consensus timing constants. The L1 window already subtrac
 | Esmeralda | 9600 | 300 | 2400 | 2400 | **4500** | 11700 | 2400 | 300 | **9000** |
 | Mainnet | 43200 | 1200 | 7200 | 7200 | **27600** | 42000 | 7200 | 1200 | **33600** |
 
+## 2a. Secret disclosure and deadline safety (independent review, 2026-11-29)
+
+### What the protocol actually guarantees
+
+It is **not atomic**, and nothing claims it is. It is a two-chain, four-transaction exchange
+whose safety rests on two facts, both engine-tested:
+
+1. On L2 the claim and refund windows are **strictly disjoint** (`claim` asserts
+   `epoch < expires_at`, `refund` asserts `epoch >= expires_at`), so they can never both
+   succeed — h04, h05, h06.
+2. A revealed secret is only useful to the party **already named** as the claimant on the other
+   leg. The L1 script's claim branch is `PushPubKey(destination)` and the L2 escrow's claim rule
+   is `public_key(claimant)`, so a third party who learns the preimage can take nothing — h03,
+   h11.
+
+The guarantee that follows, in both directions: **no party can end worse off than refunded,
+provided it acts inside its own window.** Liveness is not guaranteed — a party that goes offline
+past its deadline loses the trade, not the funds. The standard HTLC free-option also remains: the
+secret holder may simply not claim, in which case both legs refund.
+
+### Every disclosure path asked about
+
+| Path | Exposed? | What bounds the damage |
+|---|---|---|
+| **Failed L2 claim** | Yes — a rejected transaction still carries the preimage in its body | `buildEscrowClaim` re-reads the escrow and checks every condition that could make the claim fail (hash, named claimant, status, asset and amount, epoch) *before* the wallet is asked, so the realistic residue is a fee/validation failure where the escrow is still `Funded` and the claim can simply be retried. |
+| **Pending / rejected request** | Yes, to the wallet | The preimage is decrypted for that one call and never stored by the browser; the record refuses secret-shaped fields (`assertRecordIsSafe`). |
+| **Propagation before commitment** | Yes, to mempool observers | Same bound as a failed claim: the escrow is still claimable by us and only by us. |
+| **Expired claim** | **No** | Refused by the template, and refused earlier by `buildEscrowClaim`; nothing is broadcast. |
+| **Conflicting refund** | **No** | Disjoint windows; h05/h06 prove both can never succeed. |
+| **Reorganisation** | L2 no (BFT-committed); L1 yes | `applyL1Observation` takes `L1_FUNDED` back to `L1_FUNDING_SUBMITTED` on lost depth or absence; `confirmSettlement` withdraws an L1 settlement whose claim was reorganised out. |
+| **Stale observation** | — | Amount proofs and tip readings both expire; the committing step needs a fresh one. |
+| **Indexer outage** | — | Witness recovery tries three sources and verifies every candidate; a read that fails concludes nothing. |
+
+### Why one clear epoch of margin is the right bound, and what it assumes
+
+The question is not "could the preimage leak" — it is "could it leak at a moment when the holder
+can no longer use it". The loss case is precise: the secret becomes public **and** the secret
+holder's own claim can no longer succeed, which on L2 happens only at or after expiry. So the
+rule is not a probability reduction, it is an exclusion: `CLAIM_L2_SAFETY_EPOCHS` keeps a claim
+from ever being broadcast in a window where it could land at or after expiry, and the template
+refuses such a claim anyway.
+
+**The assumption that remains:** that one whole L2 epoch is enough for a submitted claim to be
+included or rejected (≈40 minutes on Esmeralda, against sub-minute BFT finality). If L2 liveness
+degraded for longer than an epoch, a claim could be broadcast inside the safe window and still
+land outside it. That is a chain-liveness assumption, not something this client can verify, and
+it is stated rather than designed around.
+
+### The cached L1 tip estimator — reviewed and tightened
+
+The earlier estimator extrapolated at the chain's TARGET rate with a two-block margin. That is
+**not** a safe upper bound: proof-of-work intervals are exponentially distributed and difficulty
+adjusts with a lag, so a faster-than-target run makes the real tip exceed the estimate — and a
+tip estimate that is too LOW is the dangerous direction, because it makes the refund height look
+further away than it is. Changed:
+
+- the extrapolation now assumes the chain could run at `L1_TIP_SPEED_FACTOR` (2x) the target
+  rate, so the bias is genuinely upward;
+- committing the L2 leg requires a tip READING no older than `L1_TIP_FUNDING_MAX_AGE_MS`
+  (5 minutes), not an extrapolation stretched across the window it is measuring;
+- L1 actions never use an estimate at all: they require a live `ports.l1`, which is a real read.
+
+Where that cannot be established, the step fails closed with the remedy named (run the
+companion's `status` and import the record).
+
+### Imported records and exported escrow state cannot authorise anything
+
+- A companion record is **merged**, never applied: `mergeCompanionRecord` refuses an import that
+  disagrees about any economic term, cannot start a trade, cannot move the L2 side, cannot
+  declare a settlement without evidence of this client's own L1 claim, and carries an amount
+  proof only for the right output and figure.
+- Exported escrow state is **public chain data** that the companion re-decodes with the same
+  fail-closed decoder and re-verifies by hashing: a forged "revealed preimage" is rejected before
+  the wallet is asked (tested in `tools/l1-companion`).
+
 ## 3. Live testnet qualified
 
 **None in this session.** Earlier sessions' live evidence covers the AMM pool only
 (`docs/acceptance/2026-11-08-pool-verification-evidence.md`).
 
+## 3a. Status matrix (2026-11-29)
+
+| Capability | Status | What would move it to the next column |
+|---|---|---|
+| L2 escrow fund / claim / refund, through the user's own wallet | **Ready for supervised live testnet execution** | Publish the template (§5 step 4), then run 10a–10f of the operator runbook |
+| L1 HTLC fund / claim / refund, through the local companion | **Ready for supervised live testnet execution** | A console wallet with gRPC and a funded testnet balance |
+| TARI → XTM, end to end incl. both refunds | **Ready for supervised live testnet execution**, with one caveat | The taker's amount proof: needs the one-line upstream `minimum_value_promise` patch, or an opening. Without either, Shadow Swap refuses to fund L2 — by design |
+| XTM → TARI, end to end incl. both refunds | **Ready for supervised live testnet execution**, same caveat | As above |
+| L1 amount verification by minimum value promise | **Implemented + synthetically qualified** | A funding wallet that sets one (one line upstream) |
+| L1 amount verification by commitment opening | **Implemented + synthetically qualified** (real Ristretto arithmetic) | A wallet that can export `(value, mask)`; no stock gRPC does |
+| Interrupted-swap recovery, duplicate submission, reload | **Implemented + synthetically qualified** | Runbook 10e/10f |
+| Settlement evidence tied to this trade's own claim | **Implemented + synthetically qualified** | Observed live |
+| CrossLayerHtlc contract behaviour (h01–h12) | **Synthetically qualified** against v0.50.1 | Migrating the engine suite to the cohort a live network runs |
+| CrossLayerHtlc publication admission + address | **Synthetically qualified on BOTH v0.50.1 and v0.57.0** | Publication itself |
+| Web Tari Universe as a supported wallet | **Implemented + synthetically qualified** | Opened inside a real wallet frame |
+| Sapient extension | **Implemented**, used by the existing live-verified AMM flows | — |
+| Sapient Android (WalletConnect) | **Implemented upstream, not qualified here** | The connector's opt-in transport needs a pairing test |
+| Browser-native L1 signing | **Blocked** | `docs/L1_DAPP_INTERFACE_PROPOSAL.md`; no wallet implements `tari_l1*` |
+| Which engine Esmeralda runs today | **Blocked in this environment** | The sandbox proxy refuses the indexer (HTTP 403). The operator runs `curl https://esme-indexer-a.ootle.tari.com/info`. It does not gate publication: the artifact is admitted by both cohorts and derives the same address on both |
+| Anything on mainnet | **Mainnet unqualified** | Out of scope; the companion refuses mainnet outright |
+
 ## 4. Blocked
 
 1. **CrossLayerHtlc is not published on any network.** Publication needs human authorisation;
    see `docs/CROSS_LAYER_HTLC_DEPLOYMENT.md`.
-2. **No browser L1 signer.**
+2. **No browser L1 signer.** A versioned interface is now specified in
+   `docs/L1_DAPP_INTERFACE_PROPOSAL.md`, with every primitive checked against upstream source,
+   and an adoption order whose FIRST step (`tari_l1GetOutput` returning `ownAmountMicro`) removes
+   the amount-verification blocker without any signing capability.
    - L1 steps need the local companion and a console wallet.
    - The hosted web wallet is being retired after 2027-01-01 and has no L1 HTLC support
      (`docs/L1_BROWSER_WALLET_ANALYSIS.md`).
-3. **Counterparty L1 amount verification.** A base node cannot reveal a committed amount, so the
-   protocol refuses to fund L2 unless a minimum value promise covers it. The console wallet's
-   `SendShaAtomicSwapTransaction` does not obviously set one; this needs a live check (§5, step
-   6). Until then the TARI → XTM taker cannot verify the maker's L1 amount from chain.
-4. **Ootle 0.57.**
-   - The template and engine tests are pinned to v0.50.1.
-   - The template source compiles against v0.57.0 with one builder call removed, which leaves the
-     safety semantics unchanged.
-   - The engine suite has not been migrated, and admission on a 0.57 network is unverified.
+3. **Counterparty L1 amount verification — root cause found, fix specified.** Confirmed from
+   source (tari@57766e70): `send_sha_atomic_swap_transaction` builds its `RecipientSpec` without
+   calling the builder's existing `with_minimum_value_promise`, so **every HTLC output carries a
+   promise of zero**. Nothing on chain states what it holds.
+   - Shadow Swap now PROVES the amount or refuses to fund: `l1AmountVerification.ts`, enforced at
+     `FUND_L2`, with eight adversarial tests.
+   - The smallest upstream fix is one line (`UPSTREAM_MINIMUM_VALUE_PROMISE_PATCH`), after which
+     a base-node read alone verifies the amount — no wallet, no view key, no new RPC.
+   - A commitment opening is the alternative and is implemented and tested against Tari's own
+     Ristretto arithmetic, but no stock gRPC exports `(value, mask)`, so it also needs a wallet
+     change (a larger one).
+   - Until either lands, TARI → XTM and XTM → TARI can be driven end to end only with a patched
+     funding wallet; without one the taker's side stops before committing, which is the
+     intended behaviour rather than a trap.
+4. **Ootle 0.57 — largely resolved.**
+   - The template source now builds against **both** cohorts (the removed call was a no-op on
+     v0.50.1 and is the default on v0.57), with immutability unchanged on both.
+   - v0.57.0's own publication admission **accepts** the exact bytes walletd publishes, with an
+     identical ABI and the **same template address** as v0.50.1
+     (`docs/CROSS_LAYER_HTLC_DEPLOYMENT.md` §6a).
+   - Still open: the engine BEHAVIOUR suite (h01–h12) runs against v0.50.1 only, so execution
+     semantics on a 0.57 network are not pinned by test.
 
 ## 5. Exact live-testnet qualification steps (human operator, Esmeralda only)
 
-Prerequisites:
-- an Esmeralda Ootle walletd at `127.0.0.1:5100`, on the v0.50.1-compatible generation that
-  `protocolDeployment.ts` records as `V049_RESET`;
-- the Sapient extension on Esmeralda, with two L2 accounts (maker, user);
-- an Esmeralda Minotari base node with gRPC on `127.0.0.1:18142`;
-- two console wallets with `--grpc-address 127.0.0.1:18143` (one per party, run in turn or on two
-  machines), each funded with test XTM.
+Moved to **`docs/CROSS_LAYER_OPERATOR_RUNBOOK.md`**, which is the single place those commands
+live: prerequisites, build and checksum, local contract qualification, address prediction,
+publication dry run, publication, verification, recording the deployment, launching the
+frontend, configuring the companion, connecting Sapient, and the six live scenarios (both
+directions to settlement, both refunds, interrupted recovery, duplicate submission). PowerShell
+and WSL variants are given where the two differ.
 
-```bash
-# 0. Toolchain and the reproducible artifact
-rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
-TEMPLATE_OUT_DIR=$PWD/artifacts tools/build-templates.sh --check
-sha256sum artifacts/cross_layer_htlc.wasm         # must equal templates/WASM_SHA256SUMS.v0501.linux
-
-# 1. Engine qualification on the operator's machine
-cargo +1.97.1 test --locked --manifest-path audit_engine_tests/Cargo.toml --test cross_layer_htlc
-CROSS_LAYER_HTLC_WASM=$PWD/artifacts/cross_layer_htlc.wasm \
-  cargo +1.97.1 test --locked --manifest-path audit_engine_tests/Cargo.toml --test cross_layer_htlc_publication -- --nocapture
-
-# 2. Predict exactly what walletd will publish (same wasm-opt as walletd v0.50.1)
-(cd tools/template-publication && cargo +1.97.1 run --release -- ../../artifacts/cross_layer_htlc.wasm <publishing account public key hex>)
-
-# 3. Dry-run publication: fee estimate only, nothing submitted
-node tools/live-executor/publish-cross-layer-htlc.mjs --wasm artifacts/cross_layer_htlc.wasm
-
-# 4. ONLY with explicit authorisation: publish, then check that the address equals step 2's
-node tools/live-executor/publish-cross-layer-htlc.mjs --wasm artifacts/cross_layer_htlc.wasm --submit --i-have-authorisation
-
-# 5. Record the address (docs/CROSS_LAYER_HTLC_DEPLOYMENT.md §6), rebuild, then in the web app on Esmeralda:
-#    a) TARI -> XTM, maker = console wallet A, user = Sapient + console wallet B
-#    b) XTM -> TARI, roles reversed
-#    For each: one full settlement, one L2 refund (let the L2 deadline pass), one L1 refund
-#    (let the height pass), using the market page's buttons and:
-node tools/l1-companion/cli.mjs status --record shadowswap-<id>.json --wallet-grpc 127.0.0.1:18143 --base-node-grpc 127.0.0.1:18142 --network esmeralda --l2-epoch <epoch>
-
-# 6. Amount verification probe: after a maker funds L1, run `status` as the TAKER and record
-#    whether the output reports amountUnverified (expected today) or a covering promise.
-```
-
-Record each transaction id, fee and observed stage transition in
-`docs/acceptance/<date>-cross-layer-live.md`. A route moves to *live testnet qualified* only from
+Results go in `docs/acceptance/<date>-cross-layer-live.md`. A route is "live qualified" only from
 that file.
 
 ## 6. Results of this session's runs (2026-11-29)
@@ -146,21 +229,24 @@ that file.
 | Check | Result |
 |---|---|
 | `pnpm -r typecheck` | clean |
-| protocol-client | **461/461** |
+| protocol-client | **470/470** |
 | wallet-adapter | 33/33 |
-| web (node) | **676/676** |
-| web production build plus release hygiene (tracked files and bundle) | clean. The bundle still carries exactly the 5 enumerated `preimageHex` references, and the L1 claim path is not bundled. |
-| L1 companion | 5/5 |
-| Engine suite, all 19 files (`audit_engine_tests`, rust 1.97.1, `-D warnings`) | **109/109** |
-| Reproducible template build (`tools/build-templates.sh --check`) | match (7/7 against the `.linux` manifest) |
-| `tools/template-publication` (walletd-equivalent `wasm-opt`) | admission OK; published sha256 `ed39437a…`; binary hash `3ca2dff5…` |
-| v0.57.0 compile probe (scratch copy) | fails unchanged (`with_upgrade_rule` removed); compiles with that line removed |
-| Playwright e2e, chromium-desktop and mobile | 186 passed, 4 failed, 8 skipped |
+| web (node) | **688/688** |
+| L1 companion (incl. real Ristretto arithmetic) | **6/6** |
+| Engine `cross_layer_htlc` h01–h12, on the migrated artifact | **12/12** |
+| Engine `cross_layer_htlc_publication` p01 | **1/1** |
+| Reproducible template build (`--check`) | **7/7 match** |
+| v0.50.1 publication derivation | admitted; published `516bad50…`, binary hash `ba3d6e18…` |
+| v0.57.0 publication admission of the same published bytes | **admitted; same hash, same address, same ABI** |
+| web production build | clean; **no third-party script** in the built page |
+| release hygiene (tracked files + bundle) | clean (666 tracked files) |
+| Layout overflow, `/` and `/market`, 1440 and 390 px | 0 |
 
-The 4 e2e failures are 2 tests on 2 viewports. They are the same tests that fail on the untouched
-base commit, because they need the live Esmeralda indexer and this sandbox's proxy refuses it
-(`ERR_TUNNEL_CONNECTION_FAILED`). They are network restrictions, not product failures.
-
-**Not run:**
-- anything requiring a live wallet, a base node, walletd or Sapient (see §5);
-- `cargo clippy` on `audit_engine_tests` (CI does not clippy that crate either).
+**Not run, and why:**
+- Anything needing a live wallet, base node, walletd or Sapient — see the operator runbook.
+- A live read of Esmeralda's version: the sandbox's egress proxy refuses the indexer with
+  HTTP 403. It is a policy denial, not a transient failure, so it was reported rather than
+  retried. It does not gate publication (§3a).
+- Playwright e2e: unchanged from the previous run (186 passed; 4 failures that need the live
+  indexer and fail identically on the base commit).
+- `cargo clippy` on `audit_engine_tests` — CI does not clippy that crate either.

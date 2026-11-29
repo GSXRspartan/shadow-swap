@@ -23,8 +23,8 @@ TEMPLATE_OUT_DIR=$PWD/artifacts tools/build-templates.sh --check
 
 | Item | Value |
 |---|---|
-| sha256 (stripped, Linux) | `2baf5ec74e4c079806ee2b1a11bc5ba0f98af80d10eb4bfe9f3b0c1d4ada88eb` |
-| Size | 138,670 bytes |
+| sha256 (stripped, Linux) | `dd9d49f50b7496aafa04c907756252868ec239a9c98db73522ca3f7363c626c8` |
+| Size | 138,649 bytes |
 | Manifest | `templates/WASM_SHA256SUMS.v0501.linux` |
 | Reproduced | byte-identical across two fresh builds (`tools/build-templates.sh --write` then `--check`) and from a second checkout path (2026-11-29) |
 
@@ -76,18 +76,17 @@ same passes), runs the engine's publication admission on the result, and prints 
 
 | Item | Value (this environment) |
 |---|---|
-| walletd-equivalent published sha256 | `ed39437abd7e4443a98d7dd4dff896b04e6927193aaa2f20126c092ae863cadb` |
-| Published size | 119,069 bytes |
+| walletd-equivalent published sha256 | `516bad5004b8dcb61db8763a6b1bb11289f9a3d486edf42c4d54900b432b3660` |
+| Published size | 118,945 bytes |
 | Admission | OK: `WasmModule::validate_code` accepts it; template `CrossLayerHtlc`, 5 callable functions |
-| template_binary_hash | `3ca2dff5c940f928bf55ace870ca2ff029bf914b33b4d1ee2fd0797779bad103` |
+| template_binary_hash | `ba3d6e18797845f5f903f86a1d01f0bd92233a557135110f9369e5a6cc404405` |
 | template_address | depends on the publishing account's public key; printed by the tool when the key is given |
 
 Derivation test vector (NOT an address to use): with author key `00…00` (32 zero bytes), the
-tool prints `f092fd42d4ba65124d595838c0d18d6bc138c84f4122e6bf075c940d5d54e39f`.
+tool prints `c8b48a7d92e710dde61333e61840e37f83408b687ea8a9c17e34adf9d3c0aa02`.
 
-The input must be exactly the pinned artifact. The same tool fed the older *unstripped* build
-(`3ecb80c8…`) yields different published bytes (`bb98fddb…`, binary hash `44541a63…`), so a
-different input means a different address. `publish-cross-layer-htlc.mjs` refuses any artifact
+The input must be exactly the pinned artifact. Feeding the tool a different input yields different published bytes and therefore a different
+address, which is why `publish-cross-layer-htlc.mjs` accepts only the pinned artifact. `publish-cross-layer-htlc.mjs` refuses any artifact
 except the pinned one.
 
 After publication, the address walletd reports **must equal** the predicted one. If it does not,
@@ -105,7 +104,7 @@ receipts on this network:
 | FixedPriceListing (v0.42) | 196,726 | 929,645 | same |
 | Pool V2 (v0.50.1) | — | 1,535,828 | `apps/web/src/services/protocolDeployment.ts` |
 
-Fees scale with size. At 119,069 published bytes, expect roughly 0.7–1.1 M µT. The
+Fees scale with size. At 118,945 published bytes, expect roughly 0.7–1.1 M µT. The
 guarded script's default ceiling is 3,000,000 µT, and the executor's hard maximum is 5,000,000 µT.
 
 ## 6. Publication and integration procedure (human operator)
@@ -138,10 +137,30 @@ guarded script's default ceiling is 3,000,000 µT, and the executor's hard maxim
    - Add the receipt to `docs/acceptance/`.
 6. **Run the live qualification** (`docs/CROSS_LAYER_QUALIFICATION.md` §5).
 
+## 6a. The same artifact publishes to the same address on BOTH supported cohorts
+
+`tools/template-compat-057` runs the **v0.57.0** engine's own publication admission
+(`WasmModule::validate_and_load` — custom sections, module structure, the embedded
+`TemplateDef`, the exports, and the branch-table cap added in v0.56) over the very bytes walletd
+would publish, and derives the hashes with v0.57.0's own functions. Measured 2026-11-29:
+
+| | v0.50.1 cohort (`tools/template-publication`) | v0.57.0 cohort (`tools/template-compat-057`) |
+|---|---|---|
+| Admission of the published bytes | OK | OK |
+| Template name / callable surface | `CrossLayerHtlc` / claim, fund, refund, revealed_preimage, terms | identical |
+| ABI | identical | identical |
+| `template_binary_hash` | `ba3d6e18…` | `ba3d6e18…` |
+| `template_address` (author `00…00`) | `c8b48a7d…` | `c8b48a7d…` |
+
+**One artifact, one address, both cohorts.** The operator does not need to know which engine
+version Esmeralda is running before building or publishing; the address is the same either way.
+What remains version-specific is EXECUTION semantics, which the engine suite pins against
+v0.50.1 only (§7).
+
 ## 7. Network compatibility
 
 | Network or version | Status |
 |---|---|
 | Esmeralda `V049_RESET` generation (v0.50.1 cohort; repository accepted indexers up to 0.55 as the same generation) | Target. Built and engine-tested on this cohort. |
-| **Ootle v0.57.0** (latest tag, 2026-11-27) | Source does **not** compile unchanged: `ComponentBuilder::with_upgrade_rule` was removed. With that one line removed it compiles (verified). In 0.57, `create()` always sets the upgrade rule to `Locked` and the rules updater defaults to `Locked`, so the safety semantics are unchanged. The engine suite has not been migrated to 0.57, and admission of a 0.50.1-built template on a 0.57 network is unverified. Do both before publishing on a 0.57 network. |
+| **Ootle v0.57.0** (latest tag, 2026-11-27) | **Admission verified** (§6a): the published bytes pass v0.57.0's own publication path and derive the same address. The template source now builds against BOTH cohorts, because the `with_upgrade_rule(UpdateRule::Locked)` call was removed — it was a no-op restating the default on v0.50.1 (`upgrade_rule` is initialised to `Locked`) and the method no longer exists on v0.57.0, where `create()` passes `Locked` itself and `rules_updater` also defaults to `Locked`. Immutability is therefore unchanged on both. **Still open:** the engine behaviour suite (h01–h12) runs against v0.50.1 only, so execution semantics on a 0.57 network are not pinned by test. |
 | Mainnet | **Not qualified. Do not publish.** |

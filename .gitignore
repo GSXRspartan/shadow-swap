@@ -22,3 +22,4 @@ blob-report/
 
 # Market indexer local ledger (runtime data, must never commit).
 tools/market-indexer/data/
+artifacts/
