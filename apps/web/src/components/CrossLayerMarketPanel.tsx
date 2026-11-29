@@ -25,6 +25,9 @@ import {
   SWAP_STAGES,
   accountOwnerPublicKey,
   assessSwap,
+  companionCommandFor,
+  executeAction,
+  refreshSwap,
   capabilityGaps,
   decodeCrossLayerEscrow,
   escrowAsFundedLeg,
@@ -38,6 +41,8 @@ import {
   type CrossLayerInvitation,
   type CrossLayerSwapRecord,
   type CrossLayerVerdict,
+  type ExecutableAction,
+  type ExecutorPorts,
   type FundedLegState,
   type ObservedChainPosition,
   type SwapAssessment,
@@ -50,6 +55,13 @@ import { formatAddress } from '../lib/format.js';
 import { normalizeError } from '../lib/errorMessage.js';
 import { Card, CardHeader, DataRow, Notice } from './primitives.js';
 import { TransactionState, swapStageVisual } from './TransactionState.js';
+import { captureEscrowState, createWebL2ChainPort, createWebL2WalletPort, parseSealedSecret, sealedSecretCustody } from '../services/crossLayerExecution.js';
+import type { TariProvider } from '../services/tariWindow.js';
+
+const EXECUTABLE: readonly ExecutableAction[] = ['FUND_L1', 'FUND_L2', 'CLAIM_L2', 'CLAIM_L1', 'REFUND_L2', 'REFUND_L1'];
+const L1_ACTIONS: readonly ExecutableAction[] = ['FUND_L1', 'CLAIM_L1', 'REFUND_L1'];
+/** Fee rate handed to the L1 companion; the wallet still shows the final fee before signing. */
+const L1_FEE_PER_GRAM_RAW = '5';
 
 const STORE_KEY = 'shadowswap.xlayer.swap.v1';
 
@@ -181,6 +193,8 @@ export function CrossLayerMarketPanel() {
           l2ExpiresAtEpoch: escrow.expiresAtEpoch,
           l1RefundHeight: parsed.l1RefundHeight,
           l2EscrowComponent: escrow.component,
+          l2TemplateAddress: escrow.templateAddress,
+          ownL2PublicKey: takerKey,
           updatedAtUnixMs: Date.now(),
         });
       }
@@ -201,6 +215,139 @@ export function CrossLayerMarketPanel() {
     () => (record === undefined ? undefined : assessSwap(record, position)),
     [record, position],
   );
+
+  // ---- execution -------------------------------------------------------------------------
+  const [busy, setBusy] = useState(false);
+  const [execNotes, setExecNotes] = useState<readonly string[]>([]);
+  const [sealedText, setSealedText] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+
+  /** Ports for the executor, built from the connected wallet. Undefined when nothing can be read. */
+  const buildPorts = useCallback(async (forClaim: boolean): Promise<ExecutorPorts | undefined> => {
+    const bridge = walletBridge();
+    const account = wallet.account;
+    if (bridge === undefined || account === undefined || record === undefined) return undefined;
+    const reader = bridge.substateReader('EXECUTION');
+    const readRaw = reader.readRaw;
+    if (readRaw === undefined) return undefined;
+    const read = (id: string): Promise<unknown> => readRaw.call(reader, id);
+    const provider = bridge.providerObject() as TariProvider;
+    const ownKey = accountOwnerPublicKey(await read(account));
+    const chain = createWebL2ChainPort({
+      provider,
+      readRaw: read,
+      currentEpoch: () => position.l2CurrentEpoch,
+      templateHex: record.l2TemplateAddress,
+    });
+    const chainWithCreated = { ...chain, escrowCreatedBy: async (tx: string) => (record.l2TemplateAddress === undefined ? undefined : (await bridge.createdComponents(tx, record.l2TemplateAddress))?.[0]) };
+    const custody = forClaim && sealedText.trim() !== '' ? sealedSecretCustody(parseSealedSecret(sealedText), passphrase) : undefined;
+    return {
+      l2Chain: chainWithCreated,
+      l2Wallet: createWebL2WalletPort(provider, wallet, account),
+      ...(custody === undefined ? {} : { custody }),
+      store: { save: async (r) => persist(r) },
+      l2Account: account,
+      l2PublicKeyHex: ownKey,
+      l1FeePerGramRaw: L1_FEE_PER_GRAM_RAW,
+    };
+  }, [walletBridge, wallet, record, position.l2CurrentEpoch, sealedText, passphrase, config.network, persist]);
+
+  const refreshNow = useCallback(async () => {
+    if (record === undefined) return;
+    setBusy(true);
+    setExecNotes([]);
+    try {
+      const ports = await buildPorts(false);
+      if (ports === undefined) {
+        setExecNotes(['Connect a wallet that can serve raw substate reads; the trade is refreshed from chain through it.']);
+        return;
+      }
+      const result = await refreshSwap(record, ports);
+      persist(result.record);
+      setExecNotes(result.notes.length === 0 ? ['Chain state agrees with this record.'] : result.notes);
+    } catch (e) {
+      setExecNotes([normalizeError({ error: e }).message]);
+    } finally {
+      setBusy(false);
+    }
+  }, [record, buildPorts, persist]);
+
+  const runAction = useCallback(async (action: ExecutableAction) => {
+    if (record === undefined) return;
+    setBusy(true);
+    setExecNotes([]);
+    try {
+      const ports = await buildPorts(action === 'CLAIM_L2');
+      if (ports === undefined) {
+        setExecNotes(['Connect a wallet first: every L2 step is signed in your wallet.']);
+        return;
+      }
+      const result = await executeAction(record, action, ports);
+      persist(result.record);
+      if (result.executed) {
+        setExecNotes([
+          ...result.review,
+          result.awaitingApproval !== undefined
+            ? `Waiting for your approval in the wallet (request ${result.awaitingApproval}). Click again after approving; the same request is resumed, never re-created.`
+            : `Submitted: ${result.transactionId ?? ''}. The trade advances only when chain state confirms it.`,
+        ]);
+      } else {
+        setExecNotes([result.reason]);
+      }
+    } catch (e) {
+      setExecNotes([normalizeError({ error: e }).message]);
+    } finally {
+      setBusy(false);
+    }
+  }, [record, buildPorts, persist]);
+
+  // The escrow's CURRENT state is public chain data. The companion needs it to complete an L1
+  // claim, so it is exported exactly as the wallet read it; the companion decodes and verifies it.
+  const exportEscrowState = useCallback(async () => {
+    if (record?.l2EscrowComponent === undefined) return;
+    const bridge = walletBridge();
+    const reader = bridge?.substateReader('EXECUTION');
+    const readRaw = reader?.readRaw;
+    if (reader === undefined || readRaw === undefined) {
+      setExecNotes(['Connect a wallet that can serve raw substate reads; the escrow is read through it.']);
+      return;
+    }
+    try {
+      const captured = await captureEscrowState((id) => readRaw.call(reader, id), record.l2EscrowComponent);
+      const blob = new Blob([JSON.stringify(captured)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `escrow-${record.swapId}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      setExecNotes([normalizeError({ error: e }).message]);
+    }
+  }, [record, walletBridge]);
+
+  const exportRecord = useCallback(() => {
+    if (record === undefined) return;
+    const blob = new Blob([serializeSwap(record)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `shadowswap-${record.swapId}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [record]);
+
+  const importRecord = useCallback((text: string) => {
+    const account = wallet.account;
+    if (account === undefined) return;
+    const restored = restoreSwap(text, { network: config.network, l2Account: account });
+    if (restored === undefined) {
+      setExecNotes(['That file is not a record of a trade by this account on this network; nothing was imported.']);
+      return;
+    }
+    persist(restored);
+    setExecNotes([`Imported the companion's record (stage ${restored.stage}). Refresh from chain to verify it.`]);
+  }, [wallet.account, config.network, persist]);
 
   return (
     <div className="page-stack">
@@ -368,6 +515,60 @@ export function CrossLayerMarketPanel() {
             {(assessment?.warnings ?? []).map((w) => (
               <Notice key={w} tone="danger" title="Chain reorganisation">{w}</Notice>
             ))}
+            <h3>Act on this trade</h3>
+            <div className="row" style={{ gap: 'var(--s-2)', flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn--sm" onClick={() => void refreshNow()} disabled={busy}>
+                Refresh from chain
+              </button>
+              {assessment !== undefined && EXECUTABLE.includes(assessment.action as ExecutableAction) && !L1_ACTIONS.includes(assessment.action as ExecutableAction) && (
+                <button type="button" className="btn btn--primary btn--sm" onClick={() => void runAction(assessment.action as ExecutableAction)} disabled={busy || (assessment.action === 'CLAIM_L2' && (sealedText.trim() === '' || passphrase.length < 12))}>
+                  {busy ? 'Working…' : assessment.action === 'FUND_L2' ? 'Fund your L2 escrow' : assessment.action === 'CLAIM_L2' ? 'Claim L2 (reveals your secret)' : 'Refund your L2 escrow'}
+                </button>
+              )}
+              <button type="button" className="btn btn--sm" onClick={exportRecord}>
+                Export record for the L1 companion
+              </button>
+              <label className="btn btn--sm" style={{ cursor: 'pointer' }}>
+                Import companion record
+                <input type="file" accept="application/json" hidden onChange={(e) => { const f = e.target.files?.[0]; if (f !== undefined) void f.text().then(importRecord); }} />
+              </label>
+            </div>
+            {assessment?.action === 'CLAIM_L2' && (
+              <div className="form-grid">
+                <label className="field">
+                  <span className="field-label">Sealed secret (exported by the L1 companion)</span>
+                  <textarea className="input" rows={3} value={sealedText} onChange={(e) => setSealedText(e.target.value)} aria-label="Sealed secret" placeholder='{"v":1,"kdf":"PBKDF2-SHA256",…}' />
+                </label>
+                <label className="field">
+                  <span className="field-label">Passphrase</span>
+                  <input className="input" type="password" autoComplete="off" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} aria-label="Sealed secret passphrase" />
+                </label>
+                <p className="hint">The secret is decrypted only for this claim, checked against the hash lock, and never stored in this browser.</p>
+              </div>
+            )}
+            {assessment !== undefined && L1_ACTIONS.includes(assessment.action as ExecutableAction) && (
+              <Notice tone="info" title="This step is signed by your Minotari L1 wallet">
+                No browser wallet can sign an L1 hash-time-locked output today. Export this record and run:{' '}
+                <code className="mono">{companionCommandFor(assessment.action as 'FUND_L1' | 'CLAIM_L1' | 'REFUND_L1', record)}</code>
+                {' '}then import the record it writes back.
+                {assessment.action === 'CLAIM_L1' && (
+                  <span style={{ display: 'block', marginTop: 'var(--s-2)' }}>
+                    <button type="button" className="btn btn--sm" onClick={() => void exportEscrowState()}>
+                      Export escrow state for the companion (public chain data)
+                    </button>
+                  </span>
+                )}
+              </Notice>
+            )}
+            {execNotes.length > 0 && (
+              <Notice tone="info" title="Result">
+                <ul style={{ margin: 0, paddingLeft: '1.1em' }}>
+                  {execNotes.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </Notice>
+            )}
             <DataRow label="Stages" value={SWAP_STAGES.join(' → ')} />
             {record.stage === 'UNKNOWN' && (
               <Notice tone="warn" title="A submission's outcome is unknown">
