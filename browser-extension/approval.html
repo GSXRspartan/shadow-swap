@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shadow Swap — Authorize Operation</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: #0f1117;
+      color: #e1e4ea;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      background: #1a1d26;
+      border: 1px solid #2d3140;
+      border-radius: 12px;
+      padding: 24px;
+      width: 100%;
+      max-width: 380px;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+    .icon-warn { font-size: 24px; }
+    h1 { font-size: 16px; font-weight: 600; }
+    .origin-badge {
+      background: #252836;
+      border: 1px solid #3a3e52;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      color: #8b92b2;
+      margin-bottom: 16px;
+      word-break: break-all;
+    }
+    .operation {
+      background: #252836;
+      border-radius: 8px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .op-label {
+      font-size: 11px;
+      color: #6b7280;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 4px;
+    }
+    .op-value {
+      font-size: 14px;
+      font-weight: 500;
+      word-break: break-all;
+    }
+    .op-value.amount { color: #ef4444; font-size: 18px; font-weight: 700; }
+    .op-sep { border-top: 1px solid #2d3140; margin: 10px 0; }
+    .buttons {
+      display: flex;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    button {
+      flex: 1;
+      padding: 12px;
+      border-radius: 8px;
+      border: none;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button:hover { opacity: 0.9; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    .btn-approve { background: #22c55e; color: #fff; }
+    .btn-reject { background: #374151; color: #e5e7eb; }
+    .timeout-bar {
+      height: 3px;
+      background: #374151;
+      border-radius: 2px;
+      margin-top: 16px;
+      overflow: hidden;
+    }
+    .timeout-fill {
+      height: 100%;
+      background: #6366f1;
+      border-radius: 2px;
+      transition: width 1s linear;
+    }
+    .error { color: #ef4444; font-size: 13px; text-align: center; padding: 8px 0; }
+    .loading { color: #6b7280; font-size: 13px; text-align: center; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <span class="icon-warn">⚠️</span>
+      <h1>Authorize Wallet Operation</h1>
+    </div>
+
+    <div id="origin-badge" class="origin-badge">Loading...</div>
+
+    <div id="op-container" class="operation">
+      <div class="loading">Loading request details…</div>
+    </div>
+
+    <div class="timeout-bar">
+      <div id="timeout-fill" class="timeout-fill" style="width:100%"></div>
+    </div>
+
+    <div class="buttons">
+      <button id="btn-reject" class="btn-reject" disabled>Reject</button>
+      <button id="btn-approve" class="btn-approve" disabled>Approve</button>
+    </div>
+
+    <div id="error-msg" class="error" style="display:none"></div>
+  </div>
+
+  <script src="src/approval.js"></script>
+</body>
+</html>

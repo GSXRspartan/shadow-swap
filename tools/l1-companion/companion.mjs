@@ -178,6 +178,15 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
         ...(party.amountEvidence === undefined ? {} : { amountEvidence: party.amountEvidence }),
       };
     },
+    async getBalance() {
+      const r = await unary(wallet, 'GetBalance', {});
+      return {
+        available: String(r?.available_balance ?? '0'),
+        pendingIncoming: String(r?.pending_incoming_balance ?? '0'),
+        pendingOutgoing: String(r?.pending_outgoing_balance ?? '0'),
+        timelocked: String(r?.timelocked_balance ?? '0'),
+      };
+    },
     close() {
       wallet.close();
       node.close();

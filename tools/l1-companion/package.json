@@ -4,8 +4,14 @@
   "private": true,
   "type": "module",
   "description": "Shadow Swap local L1 companion: drives the Minotari console wallet's SHA atomic-swap gRPC (fund, claim, refund) and the base node's read-only gRPC (tip, output observation) on loopback, for one approved step at a time. Holds the funder's secret only in a passphrase-sealed file. Testnets only.",
+  "bin": {
+    "shadow-swap-bridge": "./launch-bridge.mjs"
+  },
   "scripts": {
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "start": "node launch-bridge.mjs",
+    "bridge:status": "node launch-bridge.mjs --status",
+    "bridge:stop": "node launch-bridge.mjs --stop"
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.3",
