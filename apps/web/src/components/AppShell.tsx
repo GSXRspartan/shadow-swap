@@ -22,6 +22,7 @@ const NAV_ITEMS = [
   { to: '/market', label: 'TARI ⇄ XTM' },
   { to: '/cross-layer', label: 'Burn → claim' },
   { to: '/activity', label: 'Activity' },
+  { to: '/settings', label: 'Settings' },
 ] as const;
 
 /**

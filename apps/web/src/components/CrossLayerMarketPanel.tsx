@@ -579,6 +579,18 @@ export function CrossLayerMarketPanel() {
             {(assessment?.warnings ?? []).map((w) => (
               <Notice key={w} tone="danger" title="Chain reorganisation">{w}</Notice>
             ))}
+            {(record.l1FundingTxId !== undefined || record.l2FundingTxId !== undefined || record.l2ClaimTxId !== undefined) && (
+              <>
+                <h3>Transaction IDs</h3>
+                {record.l1FundingTxId !== undefined && <DataRow label="L1 funding" value={record.l1FundingTxId} />}
+                {record.l2FundingTxId !== undefined && <DataRow label="L2 funding" value={record.l2FundingTxId} />}
+                {record.l2ClaimTxId !== undefined && <DataRow label="L2 claim" value={record.l2ClaimTxId} />}
+                <p className="hint" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
+                  Copy a transaction ID and paste it into the Ootle (L2) or Minotari (L1) explorer for your network.
+                  No explorer URL template is built into this app.
+                </p>
+              </>
+            )}
             <h3>Act on this trade</h3>
             <div className="row" style={{ gap: 'var(--s-2)', flexWrap: 'wrap' }}>
               <button type="button" className="btn btn--sm" onClick={() => void refreshNow()} disabled={busy}>
