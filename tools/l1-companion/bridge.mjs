@@ -228,15 +228,20 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
       }
 
       if (req.method === 'GET' && url === '/status') {
-        let tipHeight, walletConnected = false;
+        let tipHeight, walletConnected = false, walletAddress = null;
         try {
           tipHeight = await companion.tipHeight();
           walletConnected = true;
+        } catch {}
+        try {
+          const addr = await companion.getAddress();
+          walletAddress = addr.interactiveHex || addr.oneSidedHex || null;
         } catch {}
         json(res, 200, {
           ok: true, walletConnected, network, tipHeight: tipHeight ?? null,
           version: BRIDGE_VERSION,
           corsRegistered: !!registeredExtId,
+          walletAddress: walletAddress ?? null,
         });
         return;
       }
@@ -277,10 +282,11 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
           feePerGramRaw: String(feePerGramRaw ?? feePerGram),
           rawPaymentIdHex: '',
         });
+        // pre_image and output_hash are proto `string` fields — walletd returns hex strings directly.
         json(res, 200, {
           transactionId: String(result.transaction_id ?? result.transactionId ?? ''),
-          preimageHex: result.pre_image ? Buffer.from(result.pre_image).toString('hex') : (result.preimageHex ?? ''),
-          outputHashHex: result.output_hash ? Buffer.from(result.output_hash).toString('hex') : (result.outputHashHex ?? ''),
+          preimageHex: String(result.pre_image ?? result.preimageHex ?? ''),
+          outputHashHex: String(result.output_hash ?? result.outputHashHex ?? ''),
         });
         return;
       }
@@ -365,14 +371,16 @@ export async function startBridge(opts = {}) {
   const { handle } = buildRouter(companion, token, network, feePerGram, maxAmountMicro, auditLog);
   const server = http.createServer(handle);
 
-  await new Promise((resolve, reject) => {
-    server.listen(port, '127.0.0.1', (err) => { if (err) reject(err); else resolve(); });
+  const actualPort = await new Promise((resolve, reject) => {
+    server.listen(port, '127.0.0.1', (err) => {
+      if (err) reject(err); else resolve(server.address().port);
+    });
   });
 
   return {
     server,
     token,
-    port,
+    port: actualPort,
     auditLogPath: auditLog.path,
     close: () => { server.close(); if (!companionOverride) companion.close(); },
   };

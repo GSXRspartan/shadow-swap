@@ -103,6 +103,7 @@ function createMockCompanion({ failFund, failClaim, failRefund, failTip } = {}) 
       };
     },
     async getBalance() { return { available: '10000000', pendingIncoming: '500000', pendingOutgoing: '0', timelocked: '0' }; },
+    async getAddress() { return { interactiveHex: 'aa'.repeat(32), oneSidedHex: 'bb'.repeat(32) }; },
     close() {},
   };
 }

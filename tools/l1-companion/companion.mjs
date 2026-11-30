@@ -187,6 +187,13 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
         timelocked: String(r?.timelocked_balance ?? '0'),
       };
     },
+    async getAddress() {
+      const r = await unary(wallet, 'GetAddress', {});
+      return {
+        interactiveHex: Buffer.from(r?.interactive_address ?? []).toString('hex'),
+        oneSidedHex: Buffer.from(r?.one_sided_address ?? []).toString('hex'),
+      };
+    },
     close() {
       wallet.close();
       node.close();
