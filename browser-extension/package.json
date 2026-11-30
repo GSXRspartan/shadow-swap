@@ -1,0 +1,17 @@
+{
+  "name": "shadow-swap-l1-bridge-extension",
+  "version": "1.0.0",
+  "description": "Chrome/Edge MV3 extension: connects Shadow Swap to a local Minotari wallet for L1 SHA-HTLC operations via the Shadow Swap L1 HTTP bridge.",
+  "private": true,
+  "scripts": {
+    "build": "bash scripts/build.sh",
+    "check-compat": "node scripts/check-compat.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": ["tari", "minotari", "htlc", "atomic-swap", "browser-extension"],
+  "license": "BSD-3-Clause",
+  "pinnedCompanionProto": "tari-project/tari@57766e700cd1784d73e2e7dd25fcfeb6a850f150",
+  "pinnedTariL1Wasm": "@chironbuilder/tari-l1-wasm@6.0.1-pre.2"
+}

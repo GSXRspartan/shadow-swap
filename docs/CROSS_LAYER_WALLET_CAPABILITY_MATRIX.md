@@ -203,6 +203,81 @@ Completed on the `claude/shadow-swap-production-ic95d9` branch.
 | **L1: TariBrowserL1Provider (browser stub)** | **Implemented + tested** | `tariWindowL1Provider.ts`; 45 tests cover all capability detection paths and all operation refusals. Fails closed on every L1 op when capabilities absent (all live wallets today). Routes to `tari_l1*` future methods when advertised. |
 | **L1: detectL1Capabilities()** | **Implemented + tested** | Reads future `l1ShaAtomicSwap: { init, inspect, claim, refund }` from raw capabilities reply. No live wallet sets this today. |
 | **L1: gRPC companion (`tools/l1-companion/`)** | **Implemented, awaiting live wallet test** | Implements `MinotariWalletProvider` over gRPC. All mock-server tests pass. No funded mainnet/Esmeralda transaction yet. |
-| **L1: fund / claim / refund — browser** | **Missing upstream** | Requires upstream `tari_l1*` methods; see `docs/TARI_BROWSER_SHA_SWAP_UPSTREAM_PLAN.md`. The adapter is ready and independently testable. |
+| **L1: fund / claim / refund — browser** | **Implemented via extension + bridge** | `browser-extension/` (Chrome MV3) + `tools/l1-companion/bridge.mjs` (HTTP bridge). Extension intercepts `tari_getCapabilities` and `tari_l1*` calls; bridge calls companion gRPC; `tariWindowL1Provider.ts` unchanged. 34 integration tests pass. Requires local walletd + bridge running. See `browser-extension/EXTENSION_REBUILD.md`. |
 | **L1: CONSENSUS_UNSAFE gate on public networks** | **Implemented + tested** | `REAL_CROSSCHAIN_SUBMIT_ENV` / `isRealSubmitEnabled()`. Hardcoded refusal on `esmeralda` and `mainnet` unless the env var is set. |
 | **Composed two-layer exchange (funded)** | **Blocked by consensus** | Cannot be verified without live L1 HTLC execution (currently blocked in this environment) and a funded Esmeralda/mainnet account. |
+
+## 8. Browser extension L1 integration (this session)
+
+Architecture selected: **Chrome MV3 browser extension + local HTTP bridge**.
+
+### Why this architecture
+
+The hosted web wallet (`universe.tari.mw`) announced retirement after 2027-01-01. Desktop Tari Universe's embedded dApp provider has no L1 HTLC methods. CPAL-1.0 on `chironbuilds/tari-l1-wallet-ui` prohibits distributing a fork without source availability and attribution obligations. Building new Rust/WASM HTLC bindings from the monorepo is feasible but takes weeks of review. The extension + bridge approach:
+
+- Works TODAY with any existing Minotari wallet (console wallet or walletd) that exposes gRPC
+- Is fully noncustodial: keys and signing stay inside the user's local wallet
+- Requires no upstream changes to the wallet or Shadow Swap's `tariWindowL1Provider.ts`
+- Is reproducibly buildable: `bash browser-extension/scripts/build.sh`
+- Requires a one-time setup (run bridge, paste token) with no ongoing manual steps
+
+### Call chain
+
+```
+Shadow Swap page
+  window.tari.request({ method: 'tari_l1HtlcInit', params: { amountMicro, claimRecipientAddress } })
+    → content.js (MV3 content script, world:MAIN)
+        intercepts tari_l1* and augments tari_getCapabilities
+    → chrome.runtime.sendMessage({ type: 'tariL1Call', method, params })
+    → background.js service worker
+        fetch('http://127.0.0.1:18152/htlc/fund', { Authorization: Bearer <token> })
+    → bridge.mjs HTTP server (127.0.0.1:18152)
+    → companion.mjs gRPC → SendShaAtomicSwapTransaction → walletd (127.0.0.1:18143)
+        wallet constructs HTLC script, generates preimage, signs, broadcasts
+    → result flows back as { transactionId, preimageHex, outputHashHex }
+```
+
+### New files
+
+| File | Purpose |
+|---|---|
+| `tools/l1-companion/bridge.mjs` | HTTP server wrapping companion. Endpoints: /status /balance /chain/status /htlc/{fund,claim,refund,inspect}. Token auth, loopback-only. |
+| `browser-extension/manifest.json` | MV3 manifest. Permissions: storage, alarms, http://127.0.0.1:18152/* only. |
+| `browser-extension/src/background.js` | Service worker. Forwards L1 calls to bridge. Periodic status check. |
+| `browser-extension/src/content.js` | Content script (world:MAIN). Patches window.tari.request. |
+| `browser-extension/src/constants.js` | Shared constants (method names, capability key). |
+| `browser-extension/popup.html/src/popup.js` | Extension popup: shows bridge + wallet status. |
+| `browser-extension/options.html/src/options.js` | Options page: token entry, test-connection. |
+| `browser-extension/scripts/build.sh` | Packages extension as .zip for Chrome/Edge. |
+| `browser-extension/scripts/check-compat.mjs` | Verifies wallet version after upstream update. |
+| `browser-extension/EXTENSION_REBUILD.md` | Full rebuild and security documentation. |
+| `tools/l1-companion/bridge.test.mjs` | 34 integration tests: auth, fund, claim, refund, inspect, chain, extension protocol, security. |
+
+### No change to tariWindowL1Provider.ts
+
+The extension is transparent to `TariBrowserL1Provider`:
+1. Extension intercepts `tari_getCapabilities` and adds `l1ShaAtomicSwap: { init: true, inspect: true, claim: true, refund: true }`.
+2. `detectL1Capabilities()` reads those flags, returns all-true capabilities.
+3. `TariBrowserL1Provider` routes `tari_l1*` calls through `callFutureL1Method`.
+4. Extension intercepts those calls, routes to bridge, returns structured replies.
+
+### Test results
+
+| Test suite | Tests | Status |
+|---|---|---|
+| `tools/l1-companion/bridge.test.mjs` (new) | 34/34 | PASS |
+| `apps/web` (unchanged) | 739/739 | PASS |
+| `packages/protocol-client` | 549/549 | PASS |
+
+### Rebuild command
+
+```bash
+# After a Tari upstream update:
+# 1. Update proto files in tools/l1-companion/proto/ if wallet.proto changed
+# 2. Update PROTO_SOURCE in companion.mjs to new commit hash
+# 3. Test:
+node tools/l1-companion/bridge.test.mjs
+# 4. Build:
+bash browser-extension/scripts/build.sh
+# 5. Load in Chrome (developer mode → Load unpacked → browser-extension/)
+```

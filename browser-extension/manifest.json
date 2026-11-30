@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "Shadow Swap L1 Bridge",
+  "version": "1.0.0",
+  "description": "Connects Shadow Swap to a local Minotari wallet for L1 SHA-HTLC operations (fund, claim, refund). Requires the Shadow Swap L1 Bridge companion running on this machine.",
+
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+
+  "host_permissions": [
+    "http://127.0.0.1:18152/*"
+  ],
+
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["*://localhost/*", "https://shadow-swap.tari.mw/*", "https://*.shadow-swap.tari.mw/*"],
+      "js": ["src/content.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+
+  "web_accessible_resources": [
+    {
+      "resources": ["src/inject.js"],
+      "matches": ["*://localhost/*", "https://shadow-swap.tari.mw/*", "https://*.shadow-swap.tari.mw/*"]
+    }
+  ],
+
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Shadow Swap L1 Bridge"
+  },
+
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}
