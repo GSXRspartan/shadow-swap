@@ -10,7 +10,7 @@
  * named taker at a time. Sharing the controls would blur which side's funds are at risk at each
  * step, so the two surfaces are switched between rather than merged.
  */
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { CrossLayerMarketPanel } from '../components/CrossLayerMarketPanel.js';
 import { MakerInventoryPanel } from '../components/MakerInventoryPanel.js';
 import { SwapHistoryPanel } from '../components/SwapHistoryPanel.js';
@@ -20,6 +20,13 @@ type Side = 'TAKE' | 'MAKE';
 
 export function CrossLayerMarketPage() {
   const [side, setSide] = useState<Side>('TAKE');
+  const [resumeSwapId, setResumeSwapId] = useState<string | undefined>(undefined);
+
+  const handleResumeSwap = useCallback((swapId: string) => {
+    setResumeSwapId(swapId);
+    setSide('TAKE');
+  }, []);
+
   return (
     <div className="page-stack">
       <header className="ss-xlayer-header">
@@ -57,8 +64,8 @@ export function CrossLayerMarketPage() {
         ]}
         onChange={setSide}
       />
-      {side === 'TAKE' ? <CrossLayerMarketPanel /> : <MakerInventoryPanel />}
-      <SwapHistoryPanel />
+      {side === 'TAKE' ? <CrossLayerMarketPanel resumeSwapId={resumeSwapId} /> : <MakerInventoryPanel />}
+      <SwapHistoryPanel onResumeSwap={handleResumeSwap} />
     </div>
   );
 }

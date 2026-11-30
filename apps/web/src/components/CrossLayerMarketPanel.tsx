@@ -102,7 +102,13 @@ function availableWallets(l2Connected: boolean): WalletKind[] {
   return l2Connected ? ['UNIVERSE_CONNECTOR'] : [];
 }
 
-export function CrossLayerMarketPanel() {
+interface CrossLayerMarketPanelProps {
+  /** When set, immediately load this swap from history and display it. Set by the history panel
+   *  "Resume" button to let a user act on any recorded swap, not only the most recent one. */
+  resumeSwapId?: string;
+}
+
+export function CrossLayerMarketPanel({ resumeSwapId }: CrossLayerMarketPanelProps = {}) {
   const { config, wallet, walletBridge } = useApp();
   const [direction, setDirection] = useState<SwapDirection>('L2_TO_L1');
   const [invitationText, setInvitationText] = useState('');
@@ -165,6 +171,25 @@ export function CrossLayerMarketPanel() {
     // carries any secret-shaped field, so this inherits the same preimage-safety guarantee.
     saveToHistory(next);
   }, []);
+
+  // Resume a specific swap from history when the history panel "Resume" button is clicked.
+  // Only triggers when resumeSwapId changes and differs from the currently displayed swap.
+  useEffect(() => {
+    if (resumeSwapId === undefined) return;
+    if (resumeSwapId === record?.swapId) return;
+    const account = wallet.account;
+    if (account === undefined) return;
+    const opts = { network: config.network, l2Account: account };
+    try {
+      const all = loadHistory(opts);
+      const target = all.find((r) => r.swapId === resumeSwapId);
+      if (target !== undefined) persist(target);
+    } catch {
+      // history unavailable; nothing to resume
+    }
+  // Intentionally narrow deps: only re-run when the resume target changes, not on every record update.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resumeSwapId]);
 
   // Background polling: when the active record has an in-flight claim or unconfirmed submission,
   // automatically refresh the chain state at the monitor's fast interval so the user sees
@@ -294,10 +319,18 @@ export function CrossLayerMarketPanel() {
       // from anything the wallet asserts. That is what makes "could you actually claim this?" a
       // checkable question rather than a hopeful one.
       const takerKey = accountOwnerPublicKey(await read(account));
+      // Load existing swap IDs from history to block replay of an already-used invitation.
+      let seenSwapIds: string[] = [];
+      try {
+        seenSwapIds = loadHistory({ network: config.network, l2Account: account }).map((r) => r.swapId);
+      } catch {
+        // history unavailable; replay check is best-effort
+      }
       const next = verifyCrossLayerInvitation(parsed, escrowAsFundedLeg(escrow), {
         network: config.network,
         generation: deployed.generation,
         takerL2PublicKey: takerKey,
+        seenSwapIds,
       });
       setVerdict(next);
       // Only a verified offer becomes a recoverable record. An unverified one is deliberately
