@@ -33,6 +33,8 @@ export * from './crossLayer/settlementExecutor.js';
 export * from './crossLayer/l1Execution.js';
 export * from './crossLayer/crossLayerInvitation.js';
 export * from './crossLayer/escrowSubstate.js';
+export * from './crossLayer/claimMonitor.js';
+export * from './crossLayer/counterpartyGuard.js';
 export * from './execution.js';
 export * from './ootle.js';
 export * from './poolSubstate.js';

@@ -13,6 +13,7 @@
 import { useState } from 'react';
 import { CrossLayerMarketPanel } from '../components/CrossLayerMarketPanel.js';
 import { MakerInventoryPanel } from '../components/MakerInventoryPanel.js';
+import { SwapHistoryPanel } from '../components/SwapHistoryPanel.js';
 import { SegmentedControl } from '../components/primitives.js';
 
 type Side = 'TAKE' | 'MAKE';
@@ -57,6 +58,7 @@ export function CrossLayerMarketPage() {
         onChange={setSide}
       />
       {side === 'TAKE' ? <CrossLayerMarketPanel /> : <MakerInventoryPanel />}
+      <SwapHistoryPanel />
     </div>
   );
 }

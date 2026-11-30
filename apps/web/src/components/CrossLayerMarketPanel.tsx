@@ -58,6 +58,9 @@ import { normalizeError } from '../lib/errorMessage.js';
 import { Card, CardHeader, DataRow, Notice } from './primitives.js';
 import { TransactionState, swapStageVisual } from './TransactionState.js';
 import { captureEscrowState, createWebL2ChainPort, createWebL2WalletPort, parseSealedSecret, sealedSecretCustody } from '../services/crossLayerExecution.js';
+import { saveToHistory } from '../services/swapHistory.js';
+import { checkAccountIdentity, checkNetworkIdentity, runPreSubmissionChecks } from '../services/quoteGuard.js';
+import { needsMonitoring } from '@tari-ootle/protocol-client';
 import type { TariProvider } from '../services/tariWindow.js';
 
 const EXECUTABLE: readonly ExecutableAction[] = ['FUND_L1', 'FUND_L2', 'CLAIM_L2', 'CLAIM_L1', 'REFUND_L2', 'REFUND_L1'];
@@ -110,7 +113,23 @@ export function CrossLayerMarketPanel() {
     } catch {
       /* unavailable in a private window; the chain remains the record */
     }
+    // Also write into the multi-swap history store. serializeSwap will refuse if the record
+    // carries any secret-shaped field, so this inherits the same preimage-safety guarantee.
+    saveToHistory(next);
   }, []);
+
+  // Background polling: when the active record has an in-flight claim or unconfirmed submission,
+  // automatically refresh the chain state at the monitor's fast interval so the user sees
+  // contention or confirmation without having to manually click "Refresh".
+  useEffect(() => {
+    if (record === undefined || !needsMonitoring(record)) return;
+    const intervalMs = record.revealAttempt !== undefined ? 8_000 : 60_000;
+    const id = setInterval(() => { void refreshNow(); }, intervalMs);
+    return () => { clearInterval(id); };
+  // refreshNow changes identity on each record change; we only want the interval to restart
+  // when the swap id or stage changes (not on every re-render).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [record?.swapId, record?.stage, record?.revealAttempt]);
 
   const wallets = useMemo(() => {
     const list = availableWallets(wallet.status === 'CONNECTED');
@@ -285,6 +304,19 @@ export function CrossLayerMarketPanel() {
     setBusy(true);
     setExecNotes([]);
     try {
+      // Pre-submission guard: refuse FUND steps if the account or network identity has changed.
+      // CLAIM and REFUND are not gated — they are recoveries and must remain available.
+      if (action === 'FUND_L1' || action === 'FUND_L2') {
+        const guardResult = runPreSubmissionChecks([
+          checkAccountIdentity(record.l2Account, wallet.account),
+          checkNetworkIdentity(record.network, config.network),
+        ]);
+        if (!guardResult.ok) {
+          setExecNotes([`Pre-submission check failed: ${guardResult.reason ?? 'unknown'}`]);
+          setBusy(false);
+          return;
+        }
+      }
       const ports = await buildPorts(action === 'CLAIM_L2');
       if (ports === undefined) {
         setExecNotes(['Connect a wallet first: every L2 step is signed in your wallet.']);
