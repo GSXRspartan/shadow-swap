@@ -808,19 +808,40 @@ test('cross-layer: on v0.49 the blocker is a missing recorded address, with the 
   assert.match(verdict.reason, /must publish it through walletd and record the address/);
 });
 
-test('cross-layer: availability turns on ONLY a recorded address, on a compatible generation', () => {
+test('cross-layer: a recorded address on a compatible generation is STILL refused without the consensus capability', () => {
   const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  // A recorded template on the right generation used to be the ONLY requirement. It no longer is:
+  // the network must also gate input locking by authority, which none does today.
+  assert.equal(v049.authorityGatedLocks, false, 'no shipped generation claims the capability');
   const recorded = { ...v049, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
-  assert.deepEqual(deployment.crossLayerAvailability(recorded), { available: true });
+  const verdict = deployment.crossLayerAvailability(recorded);
+  assert.equal(verdict.available, false);
+  assert.equal(verdict.kind, 'CONSENSUS_UNSAFE');
+  assert.match(verdict.reason, /consensus level/);
+  assert.match(verdict.reason, /abort or starve the L2 claim/);
+  // Trust of a specific address is a separate, still-working check (used elsewhere), independent of
+  // whether settlement is allowed.
   assert.equal(deployment.isTrustedCrossLayerTemplate(recorded, 'ab'.repeat(32)), true);
   assert.equal(deployment.isTrustedCrossLayerTemplate(recorded, 'template_' + 'ab'.repeat(32)), true, 'prefixed form compares equal');
   assert.equal(deployment.isTrustedCrossLayerTemplate(recorded, 'cd'.repeat(32)), false);
 
-  // Recording one on the pre-reset generation must STILL be refused: the network cannot run it.
+  // Recording one on the pre-reset generation must STILL be refused for the structural reason too.
   const pre = deployment.deploymentFor('esmeralda', 'PRE_V048_RESET');
   const misrecorded = { ...pre, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
   assert.equal(deployment.crossLayerAvailability(misrecorded).available, false);
   assert.equal(deployment.crossLayerAvailability(misrecorded).kind, 'INCOMPATIBLE_GENERATION');
+});
+
+test('cross-layer: availability turns on ONLY with the consensus capability AND a recorded address AND a compatible generation', () => {
+  const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  // Simulate a future generation that both runs the template and enforces authority-gated locking.
+  const capable = { ...v049, authorityGatedLocks: true, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
+  assert.deepEqual(deployment.crossLayerAvailability(capable), { available: true });
+
+  // The capability alone, with no recorded template, is still NOT_RECORDED — the gate does not
+  // paper over a missing address.
+  const capableNoTemplate = { ...v049, authorityGatedLocks: true };
+  assert.equal(deployment.crossLayerAvailability(capableNoTemplate).kind, 'NOT_RECORDED');
 });
 
 test('cross-layer: the escrow template is never mistaken for a pool template', () => {

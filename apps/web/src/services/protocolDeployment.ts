@@ -71,6 +71,22 @@ export interface ProtocolDeployment {
    * permanently rather than merely "not yet recorded" — see `crossLayerAvailability`.
    */
   readonly crossLayerHtlcTemplates: readonly string[];
+  /**
+   * Whether the network's CONSENSUS provides authority-gated input locking — i.e. refuses a
+   * transaction that declares a lock on a substate its sealing party is not entitled to spend or
+   * write, BEFORE the lock is taken.
+   *
+   * `false` on every generation today, and this is load-bearing, not a placeholder. Without it, a
+   * counterparty that knows the escrow's address — which Shadow Swap's own invitation hands it — can
+   * deterministically abort or starve an honest L2 claim with cheap, fully authorised transactions,
+   * so a cross-layer swap has no enforceable two-asset-loss guarantee. This is measured on
+   * tari-ootle v0.50.1 and v0.57.0 (see docs/CROSS_LAYER_ATOMICITY_DECISION.md §2). `crossLayerAvailability`
+   * refuses settlement while this is `false`, so merely recording a template address cannot enable a
+   * trade the consensus layer cannot make safe. Flip to `true` ONLY for a generation whose consensus
+   * enforces the property; a recorded capability that the network does not actually provide would be
+   * exactly the manufactured guarantee this gate exists to prevent.
+   */
+  readonly authorityGatedLocks: boolean;
   /** One line for the UI and the docs. */
   readonly status: string;
 }
@@ -93,6 +109,7 @@ const ESMERALDA_PRE_V048: ProtocolDeployment = {
   // valid on this network. `crossLayerAvailability` reports that as INCOMPATIBLE_GENERATION
   // rather than as a missing address, so nobody is told to publish it here.
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
   status: 'Pool v2 and the three marketplace templates were published and live-verified on this generation (2026-10-13 to 2026-10-16).',
 };
 
@@ -106,6 +123,7 @@ const ESMERALDA_V048: ProtocolDeployment = {
   offerTemplates: [],
   revealedPoolTemplates: [],
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
   status:
     'Shadow Swap templates have not been published on the v0.48 reset network. The v0.48 builds exist and are tested, but publishing them is an operator decision outside this release candidate.',
 };
@@ -120,6 +138,7 @@ const ESMERALDA_V049: ProtocolDeployment = {
   offerTemplates: [],
   revealedPoolTemplates: ['a18e162b3e2600cb8a4ec4fcb5fe2d724ebb8766bacec6cc5ce9d82a8ef2cc34'],
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
   status:
     'The V2 public Pool template and the RevealedAssetPool template are receipt-verified on Esmeralda v0.50.1 (fee 1535828 µT, 2026-11-07). No marketplace, offer, or cross-layer template is recorded for this generation.',
 };
@@ -147,6 +166,7 @@ const MAINNET: ProtocolDeployment = {
   // (0.55.0, verified 2026-11-20), but this build refuses mainnet execution and has no Shadow
   // Swap template published there — so the feature stays unavailable on mainnet.
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
   status:
     'No Shadow Swap template is published on mainnet, and this build refuses mainnet execution (MAINNET_EXECUTION_AUTHORIZED = false; mainnet itself is live upstream at 0.55.0, verified 2026-11-20). Every feature reports unavailable here, which is the truthful state rather than a placeholder.',
 };
@@ -160,6 +180,7 @@ const LOCALNET: ProtocolDeployment = {
   offerTemplates: [],
   revealedPoolTemplates: [],
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
   status: 'Localnet has no recorded deployment. Record a locally published template address here to use it.',
 };
 
@@ -232,7 +253,7 @@ export function isTrustedCrossLayerTemplate(deployment: ProtocolDeployment, temp
  */
 export function crossLayerAvailability(
   deployment: ProtocolDeployment,
-): { readonly available: true } | { readonly available: false; readonly reason: string; readonly kind: 'INCOMPATIBLE_GENERATION' | 'NOT_RECORDED' } {
+): { readonly available: true } | { readonly available: false; readonly reason: string; readonly kind: 'CONSENSUS_UNSAFE' | 'INCOMPATIBLE_GENERATION' | 'NOT_RECORDED' } {
   if (deployment.generation !== 'V049_RESET') {
     return {
       available: false,
@@ -247,6 +268,20 @@ export function crossLayerAvailability(
       kind: 'NOT_RECORDED',
       reason:
         'No CrossLayerHtlc template is recorded for this network generation, so there is no escrow to fund. An operator must publish it through walletd and record the address before any cross-layer trade can be built.',
+    };
+  }
+  // Consensus gate — the LAST check, so it only fires for a recorded template on a compatible
+  // generation (the case that would otherwise be available). Without authority-gated input locking,
+  // an honest L2 claim can be deterministically aborted or starved by a counterparty that knows the
+  // escrow address — which the invitation shares — so there is no enforceable guarantee that an
+  // adversary cannot end with both assets. No network provides this today, so recording a template
+  // address cannot by itself enable a trade the consensus layer cannot settle safely.
+  if (!deployment.authorityGatedLocks) {
+    return {
+      available: false,
+      kind: 'CONSENSUS_UNSAFE',
+      reason:
+        'Live cross-layer trading is disabled at the consensus level: this network does not gate input locking by authority, so a counterparty that knows the escrow address (shared in the invitation) can deterministically abort or starve the L2 claim and keep both assets. This is a consensus-level property, not a missing template — measured on tari-ootle v0.50.1 and v0.57.0. See docs/CROSS_LAYER_ATOMICITY_DECISION.md.',
     };
   }
   return { available: true };

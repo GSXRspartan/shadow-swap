@@ -121,18 +121,49 @@ deterministic rather than a race.
 
 **It cannot force a refund, only deny one** — which is what makes B's reservation worth anything.
 
-### The one encouraging result, and why it is not yet a recommendation
+### The encouraging result, now measured — and withdrawn
 
-Blanketing the claimant's committee with unrelated inputs does **not** work. The deadlock needs the
-*same pair* pledged by two committees. So if the claim deposited into, and paid its fee from, a
-**freshly derived account the counterparty has never seen**, only the escrow would be shared and the
-measurement says the claim commits. That is a cheap client-side mitigation needing no template and
-no upstream change.
+Round 6 noted one hopeful direction. Blanketing the claimant's committee with unrelated inputs does
+**not** deadlock a claim: the cross-committee deadlock needs the *same pair* pledged by two
+committees. So the hope was that a claim depositing into, and paying its fee from, a **freshly
+derived account the counterparty has never seen** would share only the escrow, and commit — a cheap
+client-side mitigation needing no template and no upstream change. Round 6 was explicit that this was
+**a hypothesis, not a result**, because the claim must also touch the shared *resource* substate,
+and a cross-committee read/write conflict on it had not been measured.
 
-It is a **hypothesis, not a result**, for one specific reason: the claim must also touch the
-*resource* substate, which every transaction in that resource touches and which an attacker can
-name. The wallet declares resources `read`; a cross-committee read/write conflict was not measured.
-Until it is, input unpredictability is promising and unproven.
+Round 7 measured it, in the same harness, and the hypothesis does not hold:
+
+| The honest claim reads the resource; the griefing transaction… | The honest claim |
+|---|---|
+| reads the same resource | **Commit** |
+| **write-declares** the same resource | **Abort(ForeignPledgeInputConflict)** |
+| (a bystander that only reads the resource, vs. a resource write-declaration) | **Abort** |
+
+Because every TARI transaction touches that one resource substate, and an input's declared lock type
+is the sender's own upper-bound choice, any party may write-declare the resource and abort
+concurrent *readers* of it — the honest claim among them — regardless of how fresh or unguessable the
+claim's other inputs are. Input unpredictability therefore does **not** supply the required property.
+The deposit-into-a-fresh-account idea remains worth doing (it removes the cheaper account-level
+deadlock), but it is a hardening step, not a guarantee.
+
+### Both supported Ootle versions, and scope beyond this app
+
+The brief asked whether the finding is specific to one Ootle version and whether it affects other
+Ootle apps. Both questions were answered in the harness:
+
+- **v0.57.0 (`015986c1`) and v0.50.1 (`0b3f364`) behave identically** on the conflict matrix and
+  under sustained single-holder contention. The behaviour is a property of the locking rules
+  (sender-declared lock type; lock ordering by transaction id; cross-committee mirrored-pledge
+  abort), which are present in both. It is **not a v0.57 regression**.
+- The resource read/write result is **not swap-specific**: it applies to any Ootle transaction that
+  reads a resource another party chooses to write-declare. This is an availability property of the
+  platform, which is why the fix belongs upstream and the responsible-disclosure handling is private.
+
+Measurement scope, unchanged from the brief's constraints: upstream's own in-process multi-validator
+harness only — real validators, committees and HotStuff rounds against RocksDB, **no network, no
+public Esmeralda traffic, no value, no mock consensus**. The mock executor supplies only each
+transaction's declared input locks and its accept/abort decision; the lock, pledge and HotStuff
+logic under test is upstream's own.
 
 ---
 
@@ -206,17 +237,24 @@ Why not each alternative:
 
 ### What would change this, in order of value
 
-1. **Upstream: make an input's lock reflect its use, not its declaration.** A transaction that
-   declares a write and performs none should hold a read lock, or its conflict should never be
-   fatal to another transaction. This removes the attack for *every* Ootle application that escrows
+1. **Upstream: gate a lock by the right to use the substate, not by the sender's declaration.** The
+   root cause is that any sender may declare a write lock on any substate whose *kind* is
+   declarable, and that declaration is honoured before authority is ever checked. The smallest
+   correct change is to refuse, at prepare time, a transaction that locks a substate it is not
+   entitled to spend or write — restoring the UTXO-style invariant that only a party able to spend
+   an output can contend for it. This removes the attack for *every* Ootle application that escrows
    value, and it is the only change that converts the guarantee from economic to enforced. The
-   comparison is now complete, so this is ready to raise — **not yet raised, per the brief.**
-2. **Resolve the input-unpredictability hypothesis** (§2) with one more measurement round: a
-   read/write conflict on the shared *resource* substate, and committee sizes closer to Esmeralda's.
-   If a claim whose other inputs the counterparty cannot name is reliably un-abortable, then A+B
-   plus a fresh-account claim becomes defensible, with no upstream dependency.
-3. **Adopt B** if and only if (2) succeeds — as the belt to that braces, since it also makes the
-   pre-disclosure decision safe.
+   consensus comparison is now complete and the fix is characterized in an isolated fork; per the
+   brief it is **not raised upstream, and the evidence and a responsible-disclosure draft are held
+   privately** pending your decision. A seeded lock-ordering tweak was also evaluated and is **only
+   a mitigation** — it raises the attacker's effort without closing the loss — so it is not offered
+   as the fix.
+2. **Input-unpredictability is withdrawn as a path to the property** (§2): the resource read/write
+   measurement shows a claim can be aborted through the one substate it cannot avoid sharing, so no
+   amount of freshness in the claim's *other* inputs makes it reliably un-abortable. It survives
+   only as a hardening step, not as a standalone route to a no-upstream-dependency design.
+3. **Adopt B** only as a belt-and-braces hardening alongside (1) — it bounds the pre-disclosure
+   window and is worth holding as the candidate, but on its own it still loses to the same adversary.
 4. **Take RFC-0310's ordering idea, not its machinery**, if the Minotari half is ever built: having
    the *revealing* transaction on the unabortable chain is the right instinct, and it would compose
    with (1).

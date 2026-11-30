@@ -8,6 +8,17 @@ hash-locked escrows:
 No funds were moved, no template was published, and nothing touched mainnet. Every "live" item
 below is a **command for a human operator**, not a claimed result.
 
+> **Round 7 — consensus question resolved; live trading remains disabled.** The two-asset-loss
+> question is not an application-design question: it is a property of Ootle's input-locking rules,
+> measured identically on **v0.50.1 and v0.57.0** in upstream's own multi-validator harness. No
+> template design (A, B, or v2) supplies the required property on current Ootle; the correct fix is
+> **upstream** (authority-gated locking), prototyped privately and not raised per the brief. The
+> published `CrossLayerHtlc` candidate is **unchanged**. The client now refuses settlement unless the
+> network declares an `authorityGatedLocks` capability (none does), so recording a template address
+> cannot by itself enable an unsafe trade. See `docs/CROSS_LAYER_ATOMICITY_DECISION.md` §2 and §5.
+> This section's implementation inventory is retained because it is correct and is the substrate the
+> upstream fix would make safe — not because trading is enabled.
+
 ## 1. Implemented
 
 | Area | Where |
