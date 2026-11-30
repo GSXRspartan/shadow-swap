@@ -306,7 +306,13 @@ export function SwapRoutesPage() {
             label="Wallet balance"
             value={fromAsset === undefined ? '—' : fromBalance === undefined ? UNAVAILABLE : `${formatUnits(fromBalance, fromAsset.decimals)} ${fromAsset.label}`}
           />
-          <div className="ss-swap-flip" aria-hidden="true">↓</div>
+          <button
+            type="button"
+            className="ss-swap-flip"
+            aria-label="Swap input and output assets"
+            onClick={() => { setFrom(to); setTo(from); setAmount(''); }}
+            disabled={from === '' && to === ''}
+          >↓↑</button>
           <label className="field">
             <span className="field-label">You receive</span>
             <select className="input" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Output asset">

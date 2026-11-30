@@ -188,7 +188,7 @@ export function CrossLayerPanel() {
         <span className="field-label">Burn proof (JSON)</span>
         <textarea className="input mono" rows={3} value={text} onChange={(e) => setText(e.target.value)} aria-label="Burn proof" placeholder='{"claim_proof":{…},"encrypted_data":"…","mined_in_epoch":…}' />
       </label>
-      <div className="button-row">
+      <div className="row" style={{ gap: 'var(--s-2)', flexWrap: 'wrap' }}>
         <button type="button" className="btn" disabled={text.trim() === '' || ownerKey === undefined} onClick={() => loadProof(text)}>Check this proof</button>
         <label className="btn">
           Open a file

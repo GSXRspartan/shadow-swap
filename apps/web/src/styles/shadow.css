@@ -158,6 +158,18 @@
   background: var(--brand-wash);
   color: var(--brand);
   font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+  font-size: var(--text-xs);
+  letter-spacing: -0.1em;
+}
+.ss-swap-flip:hover:not(:disabled) {
+  background: var(--brand-line);
+  transform: scale(1.1);
+}
+.ss-swap-flip:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 /* --- Transaction states ------------------------------------------------------ */

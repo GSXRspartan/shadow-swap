@@ -157,9 +157,9 @@ export function RevealedLiquidityPanel() {
       <Notice tone="warn" title="This pool is transparent, not confidential">
         {REVEALED_POOL_DISCLOSURE}
       </Notice>
-      <div className="button-row" role="tablist" aria-label="Revealed pool actions">
+      <div className="row" role="tablist" aria-label="Revealed pool actions" style={{ gap: 'var(--s-2)', flexWrap: 'wrap', marginBottom: 'var(--s-3)' }}>
         {(['create', 'add', 'remove'] as const).map((m) => (
-          <button key={m} type="button" role="tab" aria-selected={mode === m} className={`button${mode === m ? ' button-primary' : ''}`} onClick={() => setMode(m)}>
+          <button key={m} type="button" role="tab" aria-selected={mode === m} className={`btn btn--sm${mode === m ? '' : ' btn--ghost'}`} onClick={() => setMode(m)}>
             {m === 'create' ? 'Create pool' : m === 'add' ? 'Add liquidity' : 'Withdraw'}
           </button>
         ))}
@@ -284,7 +284,7 @@ function CreateRevealed(props: {
           <DataRow label="Fee" value={`${FEE_BPS} bps per swap, retained by LPs. No owner, no admin, no protocol fee.`} />
           <button
             type="button"
-            className="button button-primary"
+            className="btn btn--primary"
             disabled={props.busy || wallet.status !== 'CONNECTED' || already !== undefined || insufficient}
             onClick={() => {
               setError(undefined);
@@ -391,7 +391,7 @@ function ExistingRevealed(props: {
               <p className="muted">Only the balanced amounts are taken; the remainder of both sides is refunded in the same transaction.</p>
               <button
                 type="button"
-                className="button button-primary"
+                className="btn btn--primary"
                 disabled={props.busy || amountA.trim() === '' || amountB.trim() === ''}
                 onClick={() => {
                   setError(undefined);
@@ -438,7 +438,7 @@ function ExistingRevealed(props: {
               <p className="muted">Both sides are withdrawn in proportion to your share, with on-chain minimums so the exit cannot be sandwiched.</p>
               <button
                 type="button"
-                className="button button-primary"
+                className="btn btn--primary"
                 disabled={props.busy || lpAmount.trim() === '' || state?.lpResource === undefined}
                 onClick={() => {
                   setError(undefined);
