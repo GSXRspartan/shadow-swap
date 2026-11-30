@@ -79,7 +79,7 @@ function SwapRow({ record, position, onResume, onRemove }: SwapRowProps) {
       <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
         {!isTerminal && (
           <button
-            className="btn btn-sm btn-primary"
+            className="btn btn--sm btn--primary"
             onClick={() => onResume(record.swapId)}
             aria-label={`Resume swap ${record.swapId}`}
           >
@@ -88,7 +88,7 @@ function SwapRow({ record, position, onResume, onRemove }: SwapRowProps) {
         )}
         {isTerminal && (
           <button
-            className="btn btn-sm btn-ghost"
+            className="btn btn--sm btn--ghost"
             onClick={() => onRemove(record.swapId)}
             aria-label={`Remove swap ${record.swapId} from history`}
           >

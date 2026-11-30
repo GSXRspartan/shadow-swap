@@ -614,7 +614,7 @@ export function MakerInventoryPanel() {
           <Notice tone="info" title="No quote at this size">{preview.refusal}</Notice>
         )}
 
-        <button type="button" className="button" onClick={publish} disabled={payOutChain === 'L1' || available === undefined}>
+        <button type="button" className="btn btn--primary" onClick={publish} disabled={payOutChain === 'L1' || available === undefined}>
           Publish this advertisement
         </button>
       </Card>
@@ -715,7 +715,7 @@ export function MakerInventoryPanel() {
             <input className="input" value={taker.sizeRaw} onChange={(e) => setTaker((p) => ({ ...p, sizeRaw: e.target.value }))} inputMode="numeric" />
           </label>
         </div>
-        <button type="button" className="button" onClick={match} disabled={selected === undefined}>
+        <button type="button" className="btn btn--primary" onClick={match} disabled={selected === undefined}>
           Promise this payout
         </button>
 

@@ -538,7 +538,7 @@ export function CrossLayerMarketPanel() {
             aria-label="Cross-layer invitation"
           />
         </label>
-        <button type="button" className="button" onClick={() => void importInvitation()} disabled={invitationText.trim().length === 0}>
+        <button type="button" className="btn btn--primary" onClick={() => void importInvitation()} disabled={invitationText.trim().length === 0}>
           Check this offer
         </button>
         {error !== undefined && <Notice tone="danger" title="Cannot use this invitation">{error}</Notice>}

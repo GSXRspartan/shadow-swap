@@ -67,7 +67,7 @@ export function SettingsPage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s-4)', marginTop: 'var(--s-3)' }}>
             <button
               type="button"
-              className={`button ${devMode ? 'button--danger' : 'button--secondary'}`}
+              className={`btn ${devMode ? 'btn--danger' : ''}`}
               disabled={!networkAllowed}
               onClick={toggleDevMode}
             >
