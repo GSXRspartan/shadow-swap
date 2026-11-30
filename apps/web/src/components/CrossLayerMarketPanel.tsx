@@ -28,8 +28,10 @@ import {
   assessSwap,
   companionCommandFor,
   conservativeL1TipEstimate,
+  createClaimMonitor,
   executeAction,
   mergeCompanionRecord,
+  needsMonitoring,
   refreshSwap,
   capabilityGaps,
   decodeCrossLayerEscrow,
@@ -41,6 +43,7 @@ import {
   restoreSwap,
   serializeSwap,
   verifyCrossLayerInvitation,
+  type ContentionStats,
   type CrossLayerInvitation,
   type CrossLayerSwapRecord,
   type CrossLayerVerdict,
@@ -61,7 +64,6 @@ import { TransactionState, swapStageVisual } from './TransactionState.js';
 import { captureEscrowState, createWebL2ChainPort, createWebL2WalletPort, parseSealedSecret, sealedSecretCustody } from '../services/crossLayerExecution.js';
 import { loadHistory, saveToHistory } from '../services/swapHistory.js';
 import { checkAccountIdentity, checkNetworkIdentity, checkQuoteExpiry, runPreSubmissionChecks } from '../services/quoteGuard.js';
-import { needsMonitoring } from '@tari-ootle/protocol-client';
 import type { TariProvider } from '../services/tariWindow.js';
 
 const EXECUTABLE: readonly ExecutableAction[] = ['FUND_L1', 'FUND_L2', 'CLAIM_L2', 'CLAIM_L1', 'REFUND_L2', 'REFUND_L1'];
@@ -109,6 +111,8 @@ export function CrossLayerMarketPanel() {
   const [record, setRecord] = useState<CrossLayerSwapRecord | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [l1WalletPresent, setL1WalletPresent] = useState(false);
+  /** Other history swaps with an in-flight claim that are NOT the currently displayed record. */
+  const [otherUrgentSwaps, setOtherUrgentSwaps] = useState<CrossLayerSwapRecord[]>([]);
 
   const deployment = activeDeployment(config.network);
   const availability = deployment === undefined
@@ -174,6 +178,64 @@ export function CrossLayerMarketPanel() {
   // when the swap id or stage changes (not on every re-render).
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record?.swapId, record?.stage, record?.revealAttempt]);
+
+  // ALL-HISTORY CLAIM MONITOR: scan every stored swap for in-flight claims, not just the
+  // displayed one. If the wallet is connected, background-refresh all urgent records. If any are
+  // found that are NOT the displayed swap, surface them as a danger notice so the user can resume
+  // them. This covers the gap where multiple swaps have revealAttempt simultaneously.
+  useEffect(() => {
+    const account = wallet.account;
+    if (account === undefined) return;
+    const opts = { network: config.network, l2Account: account };
+
+    // In-memory contention store (not persisted; session-local is sufficient).
+    const contentionMap = new Map<string, ContentionStats>();
+
+    const monitor = createClaimMonitor({
+      store: {
+        loadAll: () => {
+          try { return loadHistory(opts); } catch { return []; }
+        },
+        save: (r) => {
+          saveToHistory(r);
+          // If the updated record is the currently displayed one, refresh the UI.
+          if (r.swapId === record?.swapId) persist(r);
+        },
+        loadContention: (id) => contentionMap.get(id),
+        saveContention: (id, stats) => { contentionMap.set(id, stats); },
+      },
+      buildPorts: (rec) => buildPortsForRecord(rec, rec.revealAttempt !== undefined),
+      onUpdate: (event) => {
+        // Always keep history fresh with the latest record.
+        saveToHistory(event.record);
+        if (event.record.swapId === record?.swapId) persist(event.record);
+      },
+    });
+
+    monitor.start();
+
+    // Scan for urgent swaps that are NOT the currently displayed one.
+    const updateOtherUrgent = () => {
+      try {
+        const all = loadHistory(opts);
+        const others = all.filter(
+          (r) => r.revealAttempt !== undefined &&
+            !TERMINAL_STAGES.includes(r.stage) &&
+            r.swapId !== record?.swapId,
+        );
+        setOtherUrgentSwaps(others);
+      } catch {
+        setOtherUrgentSwaps([]);
+      }
+    };
+    updateOtherUrgent();
+
+    return () => {
+      monitor.stop();
+    };
+  // Re-run when wallet connects/disconnects or the displayed swap changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wallet.account, config.network, record?.swapId]);
 
   const wallets = useMemo(() => {
     const list = availableWallets(wallet.status === 'CONNECTED');
@@ -260,6 +322,9 @@ export function CrossLayerMarketPanel() {
           l2EscrowComponent: escrow.component,
           l2TemplateAddress: escrow.templateAddress,
           ownL2PublicKey: takerKey,
+          // Persist the quote expiry so the guard works after a browser restart without
+          // requiring the invitation to be re-imported.
+          ...(next.quoteExpiresAtMs !== undefined ? { quoteExpiresAtMs: next.quoteExpiresAtMs } : {}),
           updatedAtUnixMs: Date.now(),
         });
       }
@@ -292,11 +357,17 @@ export function CrossLayerMarketPanel() {
   const [sealedText, setSealedText] = useState('');
   const [passphrase, setPassphrase] = useState('');
 
-  /** Ports for the executor, built from the connected wallet. Undefined when nothing can be read. */
-  const buildPorts = useCallback(async (forClaim: boolean): Promise<ExecutorPorts | undefined> => {
+  /**
+   * Build executor ports for a specific record. Separated from the current-record closure so the
+   * claim monitor can build ports for ANY history record, not just the displayed one.
+   */
+  const buildPortsForRecord = useCallback(async (
+    rec: CrossLayerSwapRecord,
+    forClaim: boolean,
+  ): Promise<ExecutorPorts | undefined> => {
     const bridge = walletBridge();
     const account = wallet.account;
-    if (bridge === undefined || account === undefined || record === undefined) return undefined;
+    if (bridge === undefined || account === undefined) return undefined;
     const reader = bridge.substateReader('EXECUTION');
     const readRaw = reader.readRaw;
     if (readRaw === undefined) return undefined;
@@ -307,21 +378,27 @@ export function CrossLayerMarketPanel() {
       provider,
       readRaw: read,
       currentEpoch: () => position.l2CurrentEpoch,
-      templateHex: record.l2TemplateAddress,
+      templateHex: rec.l2TemplateAddress,
     });
-    const chainWithCreated = { ...chain, escrowCreatedBy: async (tx: string) => (record.l2TemplateAddress === undefined ? undefined : (await bridge.createdComponents(tx, record.l2TemplateAddress))?.[0]) };
+    const chainWithCreated = { ...chain, escrowCreatedBy: async (tx: string) => (rec.l2TemplateAddress === undefined ? undefined : (await bridge.createdComponents(tx, rec.l2TemplateAddress))?.[0]) };
     const custody = forClaim && sealedText.trim() !== '' ? sealedSecretCustody(parseSealedSecret(sealedText), passphrase) : undefined;
     return {
       l2Chain: chainWithCreated,
       l2Wallet: createWebL2WalletPort(provider, wallet, account),
       ...(custody === undefined ? {} : { custody }),
-      store: { save: async (r) => persist(r) },
+      store: { save: async (r) => { persist(r); saveToHistory(r); } },
       l2Account: account,
       l2PublicKeyHex: ownKey,
       l1FeePerGramRaw: L1_FEE_PER_GRAM_RAW,
       l1TipEstimate: (r) => conservativeL1TipEstimate(r, Date.now()),
     };
-  }, [walletBridge, wallet, record, position.l2CurrentEpoch, sealedText, passphrase, config.network, persist]);
+  }, [walletBridge, wallet, position.l2CurrentEpoch, sealedText, passphrase, persist]);
+
+  /** Ports for the currently displayed record. Undefined when nothing can be read. */
+  const buildPorts = useCallback(async (forClaim: boolean): Promise<ExecutorPorts | undefined> => {
+    if (record === undefined) return undefined;
+    return buildPortsForRecord(record, forClaim);
+  }, [record, buildPortsForRecord]);
 
   const refreshNow = useCallback(async () => {
     if (record === undefined) return;
@@ -352,11 +429,13 @@ export function CrossLayerMarketPanel() {
       // changed, or the network has changed. CLAIM and REFUND are not gated — they are
       // recoveries and must remain available as long as the escrow exists.
       if (action === 'FUND_L1' || action === 'FUND_L2') {
+        // quoteExpiresAtMs: prefer the in-session verdict (freshest), fall back to the value
+        // stored in the record (survives browser restart). Both come from the maker's offer.
+        const quoteExpiresAtMs = verdict?.quoteExpiresAtMs ?? record.quoteExpiresAtMs;
         const guardResult = runPreSubmissionChecks([
           checkAccountIdentity(record.l2Account, wallet.account),
           checkNetworkIdentity(record.network, config.network),
-          // Only enforce quote expiry when the verdict carries a maker-signed expiry time.
-          ...(verdict?.quoteExpiresAtMs !== undefined ? [checkQuoteExpiry(verdict.quoteExpiresAtMs)] : []),
+          ...(quoteExpiresAtMs !== undefined ? [checkQuoteExpiry(quoteExpiresAtMs)] : []),
         ]);
         if (!guardResult.ok) {
           setExecNotes([`Pre-submission check failed: ${guardResult.reason ?? 'unknown'}`]);
@@ -581,6 +660,20 @@ export function CrossLayerMarketPanel() {
           </>
         )}
       </Card>
+
+      {otherUrgentSwaps.length > 0 && (
+        <Notice tone="danger" title={`${otherUrgentSwaps.length} other swap(s) have an in-flight claim`}>
+          The secret for {otherUrgentSwaps.length === 1 ? 'this swap' : 'these swaps'} has been
+          disclosed and must keep being claimed until the escrow settles. It is being monitored
+          in the background but you should resume it in the swap history panel to act on it
+          directly.{' '}
+          {otherUrgentSwaps.map((s) => (
+            <span key={s.swapId} style={{ display: 'block', fontFamily: 'monospace', fontSize: 'var(--text-xs)' }}>
+              {s.swapId} — {s.stage}
+            </span>
+          ))}
+        </Notice>
+      )}
 
       <Card>
         <CardHeader title="Settlement progress" />

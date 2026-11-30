@@ -549,3 +549,141 @@ test('M8: validateCrossLayerInvitation accepts a valid quoteExpiresAtMs', () => 
   const inv = pc.validateCrossLayerInvitation({ ...makeInvitation(), quoteExpiresAtMs: 2_000_000 });
   assert.equal(inv.quoteExpiresAtMs, 2_000_000, 'valid quoteExpiresAtMs is preserved');
 });
+
+// ---------------------------------------------------------------------------
+// Group N: Invitation integrity — tampering, replay, identity mismatch
+//
+// These tests verify that verifyCrossLayerInvitation correctly detects and
+// reports deviations from chain state. The protections are on the CHAIN READ
+// side (what the chain says cannot be forged), not the invitation bytes.
+// ---------------------------------------------------------------------------
+
+test('N1: tampered hashLock — invitation hashLockHex does not match the funded leg on chain', () => {
+  const chain = makeChain({ hashLockHex: 'dd'.repeat(32) }); // chain has dd...
+  const invitation = makeInvitation({ hashLockHex: 'cc'.repeat(32) }); // invitation says cc...
+  const result = pc.verifyCrossLayerInvitation(invitation, chain, makeCtx());
+  assert.equal(result.actionable, false, 'hash mismatch must not be actionable');
+  assert.ok(result.mismatches.some((m) => /hash/i.test(m)), 'mismatch mentions hash');
+});
+
+test('N2: tampered amount — invitation promises more than the chain escrow holds', () => {
+  const chain = makeChain({ amountRaw: '999999' }); // chain holds less
+  const invitation = makeInvitation({ l1MicroAmount: '1000000' }); // invitation promises more
+  const result = pc.verifyCrossLayerInvitation(invitation, chain, makeCtx());
+  assert.equal(result.actionable, false, 'under-funded escrow must not be actionable');
+  assert.ok(result.mismatches.some((m) => /below|holds|promised/i.test(m)), 'mismatch mentions amount');
+});
+
+test('N3: network mismatch — invitation is for a different network', () => {
+  const result = pc.verifyCrossLayerInvitation(
+    makeInvitation({ network: 'mainnet' }),
+    makeChain(),
+    makeCtx({ network: 'esmeralda' }),
+  );
+  assert.equal(result.actionable, false, 'network mismatch must not be actionable');
+  assert.ok(result.mismatches.some((m) => /network/i.test(m)), 'mismatch mentions network');
+});
+
+test('N4: generation mismatch — invitation is for a different deployment generation', () => {
+  const result = pc.verifyCrossLayerInvitation(
+    makeInvitation({ generation: 'gen-99' }),
+    makeChain(),
+    makeCtx({ generation: 'gen-1' }),
+  );
+  assert.equal(result.actionable, false, 'generation mismatch must not be actionable');
+  assert.ok(result.mismatches.some((m) => /generation/i.test(m)), 'mismatch mentions generation');
+});
+
+test('N5: replay blocked — swapId is already in the seenSwapIds list', () => {
+  const result = pc.verifyCrossLayerInvitation(
+    makeInvitation({ swapId: 'swap-already-seen' }),
+    makeChain(),
+    makeCtx({ seenSwapIds: ['swap-already-seen'] }),
+  );
+  assert.equal(result.actionable, false, 'replayed swapId must not be actionable');
+  assert.ok(result.blockers.some((b) => /already acted|acted on/i.test(b)), 'blocker mentions replay');
+});
+
+test('N6: identity mismatch — taker L2 key does not match the escrow claimant', () => {
+  // For L1_TO_L2, the maker funds L2 and the taker claims the L2 escrow.
+  // If the escrow claimant is not the taker's key, the taker cannot claim it.
+  const escrowClaimant = 'aa'.repeat(32); // key set in the escrow
+  const takerKey = 'bb'.repeat(32);       // taker's actual key (different)
+  const chain = makeChain({
+    chain: 'L2',
+    leg: 'esc-component-l2',
+    claimantOrDestination: escrowClaimant,
+    expiresAtEpoch: 200,
+    refundHeight: undefined,
+  });
+  const invitation = makeInvitation({
+    direction: 'L1_TO_L2',
+    fundedLeg: 'esc-component-l2',
+    hashLockHex: 'cc'.repeat(32),
+    l2ExpiresAtEpoch: 200,
+  });
+  const result = pc.verifyCrossLayerInvitation(
+    invitation,
+    chain,
+    makeCtx({ takerL2PublicKey: takerKey }),
+  );
+  assert.equal(result.actionable, false, 'claimant mismatch must not be actionable');
+  assert.ok(result.mismatches.some((m) => /claimant|could not claim/i.test(m)), 'mismatch mentions claimant');
+});
+
+test('N7: unsigned invitation — warning says the chain read is what protects you', () => {
+  const invitation = makeInvitation(); // no signature field
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx());
+  assert.equal(result.actionable, true, 'unsigned but chain-valid invitation is actionable');
+  assert.ok(result.warnings.some((w) => /chain read|chain/i.test(w)), 'warning directs to chain read');
+  // The warning must not say the offer is verified
+  assert.ok(!result.warnings.some((w) => /verified/i.test(w)), 'unsigned offer must not claim verification');
+});
+
+test('N8: signed invitation — warning says signature is not cryptographically verified', () => {
+  const invitation = makeInvitation({ signature: 'fakesig_not_verified_aa'.repeat(4) });
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx());
+  assert.equal(result.actionable, true, 'signed but unverified invitation is still actionable when chain matches');
+  assert.ok(result.warnings.some((w) => /not been cryptographically verified|not.*verif/i.test(w)),
+    'warning must state signature has not been cryptographically verified');
+});
+
+test('N9: indicative-only offer (no funded escrow) is never tradeable', () => {
+  // Both fundedLeg and hashLockHex absent → validateCrossLayerInvitation allows it (indicative).
+  // verifyCrossLayerInvitation must refuse it with a blocker.
+  const invitation = makeInvitation({ fundedLeg: undefined, hashLockHex: undefined });
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx());
+  assert.equal(result.actionable, false, 'indicative offer must not be actionable');
+  assert.ok(result.blockers.some((b) => /no funded escrow|cannot be traded|names no funded/i.test(b)),
+    'blocker explains no funded escrow');
+});
+
+test('N10: validateCrossLayerInvitation rejects fundedLeg without hashLockHex', () => {
+  assert.throws(
+    () => pc.validateCrossLayerInvitation({ ...makeInvitation(), hashLockHex: undefined }),
+    /fundedLeg.*hashLockHex|hashLockHex.*fundedLeg/i,
+    'fundedLeg without hashLockHex must throw',
+  );
+});
+
+test('N11: quoteExpiresAtMs is preserved by serializeSwap/restoreSwap — survives browser restart', () => {
+  const rec = {
+    ...BASE_MAKER_SECRET,
+    stage: 'QUOTED',
+    role: 'USER',
+    quoteExpiresAtMs: 1_999_000,
+    updatedAtUnixMs: 1_000,
+  };
+  const serialized = pc.serializeSwap(rec);
+  const restored = pc.restoreSwap(serialized, { network: 'esmeralda', l2Account: rec.l2Account });
+  assert.ok(restored !== undefined, 'record must restore successfully');
+  assert.equal(restored.quoteExpiresAtMs, 1_999_000, 'quoteExpiresAtMs must survive round-trip');
+});
+
+test('N12: settled escrow is never actionable — offer is spent', () => {
+  const chain = makeChain({ settled: true });
+  const result = pc.verifyCrossLayerInvitation(makeInvitation(), chain, makeCtx());
+  assert.equal(result.actionable, false, 'settled escrow must not be actionable');
+  assert.ok(result.blockers.some((b) => /claimed|refunded|spent|settled/i.test(b)),
+    'blocker mentions the escrow is spent');
+});

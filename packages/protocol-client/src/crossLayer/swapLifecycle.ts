@@ -158,6 +158,13 @@ export interface CrossLayerSwapRecord {
     readonly outputHashHex: string;
     readonly observedAtUnixMs: number;
   };
+  /**
+   * The maker-signed wall-clock expiry from the quote invitation, if one was present. Stored so
+   * the pre-submission guard survives a browser restart without requiring the invitation to be
+   * re-imported. Only enforced for FUND actions, never for CLAIM or REFUND, which must remain
+   * reachable regardless of when the quote was issued.
+   */
+  readonly quoteExpiresAtMs?: number;
   /** This client's own L2 public key (hex), from its account's owner rule — chain data. */
   readonly ownL2PublicKey?: string;
   /** The recorded CrossLayerHtlc template the L2 escrow must be an instance of. */

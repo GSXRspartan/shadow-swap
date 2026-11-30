@@ -305,7 +305,19 @@ export function verifyCrossLayerInvitation(
   }
 
   if (invitation.signature === undefined) {
-    warnings.push('This invitation is unsigned, so it proves nothing about who wrote it. What protects you is the chain read, not the invitation.');
+    warnings.push(
+      'This invitation is unsigned, so it proves nothing about who wrote it. ' +
+      'What protects you is the chain read: the maker escrow is confirmed on-chain before you ' +
+      'fund; absence of a signature does not change what you can safely fund.',
+    );
+  } else {
+    // A signature is stored and displayed, but no browser wallet API exposes L2 key signing,
+    // so it cannot be cryptographically verified here. The chain read is the actual protection.
+    warnings.push(
+      'This invitation carries a maker signature, but it has not been cryptographically verified ' +
+      '— no current browser wallet API exposes L2 message signing. The chain read is what ' +
+      'protects you, not the signature.',
+    );
   }
   warnings.push('A cross-layer exchange is four transactions across two chains. Your escrow is recoverable only AFTER its deadline, never before.');
 
