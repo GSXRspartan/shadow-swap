@@ -181,3 +181,28 @@ and can never be one. That is why a separate one-sided template exists.
 
 **The composed exchange is not called atomic anywhere in this repository**, and will not be until
 a real L1 script execution and a reconciled two-layer settlement have both been observed.
+
+## 7. Real-wallet integration milestone — final capability matrix
+
+Completed on the `claude/shadow-swap-production-ic95d9` branch.
+
+| Capability | Status | Notes |
+|---|---|---|
+| **L2: tari_getCapabilities + flag mapping** | **Implemented + tested** | `tariWindow.ts` / `tariDappTypes.ts`; conformance suite pins the mapping. `htlcFund` → `l2HtlcFund`; `scriptPathSpend` → `l2HtlcClaim`/`l2HtlcRefund`. |
+| **L2: tari_createTransactionRequest — htlcFund kind** | **Implemented + tested** | `htlcFundOperation()` builder + conformance test; strict-provider zero-violation assertion added. |
+| **L2: tari_createTransactionRequest — htlcClaim kind** | **Implemented + tested** | `htlcClaimOperation()` builder + conformance test; strict-provider zero-violation assertion added. |
+| **L2: tari_createTransactionRequest — htlcRefund kind** | **Implemented + tested** | `htlcRefundOperation()` builder + conformance test; strict-provider zero-violation assertion added. |
+| **L2: transaction request trio (create → poll → submit)** | **Implemented + tested** | `ootleHtlcLeg.ts` drives the full trio. Conformance suite covers PENDING / FULFILLED / REJECTED paths. |
+| **L2: identity — tari_requestAccounts / tari_getAccounts** | **Implemented + tested** | `tariWindow.ts`. Conformance suite verifies invitation authentication. |
+| **L2: tari_getWalletAddress** | **Implemented + tested** | `fetchWalletAddress()`. Conformance suite covers address domain enforcement. |
+| **L2: tari_getBalances** | **Implemented + tested** | `fetchBalances()`. |
+| **L2: tari_getSubstate** | **Implemented + tested** | `readSubstate()`. |
+| **L2: tari_getTransactionResult** | **Implemented + tested** | `fetchTransactionResult()`. |
+| **L2: tari_signAndSubmitTransaction** | **Implemented + tested** | `signAndSubmit()`. |
+| **L2 HTLC leg full lifecycle (fund → claim or refund)** | **Implemented, awaiting live wallet test** | `ootleHtlcLeg.ts`. All 16 E2E scenarios pass in the protocol-client suite. No live Esmeralda transaction yet. |
+| **L1: TariBrowserL1Provider (browser stub)** | **Implemented + tested** | `tariWindowL1Provider.ts`; 45 tests cover all capability detection paths and all operation refusals. Fails closed on every L1 op when capabilities absent (all live wallets today). Routes to `tari_l1*` future methods when advertised. |
+| **L1: detectL1Capabilities()** | **Implemented + tested** | Reads future `l1ShaAtomicSwap: { init, inspect, claim, refund }` from raw capabilities reply. No live wallet sets this today. |
+| **L1: gRPC companion (`tools/l1-companion/`)** | **Implemented, awaiting live wallet test** | Implements `MinotariWalletProvider` over gRPC. All mock-server tests pass. No funded mainnet/Esmeralda transaction yet. |
+| **L1: fund / claim / refund — browser** | **Missing upstream** | Requires upstream `tari_l1*` methods; see `docs/TARI_BROWSER_SHA_SWAP_UPSTREAM_PLAN.md`. The adapter is ready and independently testable. |
+| **L1: CONSENSUS_UNSAFE gate on public networks** | **Implemented + tested** | `REAL_CROSSCHAIN_SUBMIT_ENV` / `isRealSubmitEnabled()`. Hardcoded refusal on `esmeralda` and `mainnet` unless the env var is set. |
+| **Composed two-layer exchange (funded)** | **Blocked by consensus** | Cannot be verified without live L1 HTLC execution (currently blocked in this environment) and a funded Esmeralda/mainnet account. |

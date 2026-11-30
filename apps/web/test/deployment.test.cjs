@@ -617,12 +617,18 @@ test('secrets: no secret-shaped value is written to storage or a URL', () => {
     ) {
       continue;
     }
-    if (relative === 'src/services/tariWindow.ts' || relative === 'src/services/tariDappTypes.ts') {
+    if (
+      relative === 'src/services/tariWindow.ts' ||
+      relative === 'src/services/tariDappTypes.ts' ||
+      relative === 'src/services/tariWindowL1Provider.ts'
+    ) {
       // The wallet-operation boundary validates the HTLC claim shape (it must name
       // the field to validate it) and constructs the claim operation. The type
-      // module names the field in the contract's own spelling. The property
-      // that matters is checked instead of the word: the preimage is a transient
-      // argument, never persisted, never put in a URL and never assigned a literal.
+      // module names the field in the contract's own spelling. The browser L1 provider
+      // reads the wallet's own preimage from tari_l1HtlcInit (a value the wallet
+      // generates, never us) and forwards a caller-supplied preimage to tari_l1HtlcClaim.
+      // The property that matters is checked instead of the word: the preimage is a
+      // transient argument, never persisted, never put in a URL and never assigned a literal.
       const lines = text.split('\n');
       for (const line of lines) {
         if (/localStorage|sessionStorage|setItem|history\.|location\.|encodeInvitation|invitationFromChain/.test(line)) {
