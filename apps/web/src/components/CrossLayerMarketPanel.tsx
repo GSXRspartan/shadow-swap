@@ -23,6 +23,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CROSS_LAYER_INVITATION_MAX_CHARS,
   SWAP_STAGES,
+  TERMINAL_STAGES,
   accountOwnerPublicKey,
   assessSwap,
   companionCommandFor,
@@ -58,8 +59,8 @@ import { normalizeError } from '../lib/errorMessage.js';
 import { Card, CardHeader, DataRow, Notice } from './primitives.js';
 import { TransactionState, swapStageVisual } from './TransactionState.js';
 import { captureEscrowState, createWebL2ChainPort, createWebL2WalletPort, parseSealedSecret, sealedSecretCustody } from '../services/crossLayerExecution.js';
-import { saveToHistory } from '../services/swapHistory.js';
-import { checkAccountIdentity, checkNetworkIdentity, runPreSubmissionChecks } from '../services/quoteGuard.js';
+import { loadHistory, saveToHistory } from '../services/swapHistory.js';
+import { checkAccountIdentity, checkNetworkIdentity, checkQuoteExpiry, runPreSubmissionChecks } from '../services/quoteGuard.js';
 import { needsMonitoring } from '@tari-ootle/protocol-client';
 import type { TariProvider } from '../services/tariWindow.js';
 
@@ -69,6 +70,27 @@ const L1_ACTIONS: readonly ExecutableAction[] = ['FUND_L1', 'CLAIM_L1', 'REFUND_
 const L1_FEE_PER_GRAM_RAW = '5';
 
 const STORE_KEY = 'shadowswap.xlayer.swap.v1';
+
+/** Live countdown for a maker-signed quote expiry. Turns warn→danger as the deadline nears. */
+function QuoteExpiryCountdown({ expiresAtMs }: { readonly expiresAtMs: number }) {
+  const [secondsLeft, setSecondsLeft] = useState(() => Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1_000)));
+  useEffect(() => {
+    const id = setInterval(() => {
+      const s = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1_000));
+      setSecondsLeft(s);
+      if (s === 0) clearInterval(id);
+    }, 1_000);
+    return () => clearInterval(id);
+  }, [expiresAtMs]);
+  const tone = secondsLeft < 30 ? 'danger' : secondsLeft < 60 ? 'warn' : 'info';
+  return (
+    <Notice tone={tone} title="Quote validity">
+      {secondsLeft > 0
+        ? `This maker's quoted price is valid for ${secondsLeft}s more. Funding after it expires will be refused.`
+        : 'The maker\'s quoted price has expired. Request a fresh invitation before funding.'}
+    </Notice>
+  );
+}
 
 /** Both legs must be signable before a trade is offered, refunds included. */
 function availableWallets(l2Connected: boolean): WalletKind[] {
@@ -95,14 +117,36 @@ export function CrossLayerMarketPanel() {
 
   // Recovery: a browser closing must never destroy the ability to recover funds. The record
   // holds only non-secret identifiers; the preimage's home is the local companion.
+  //
+  // Priority ordering for the loaded record:
+  //   1. The STORE_KEY record if it is non-terminal (most recently active swap).
+  //   2. Otherwise, the most urgent non-terminal record from swap history, preferring swaps
+  //      with revealAttempt set (the secret is public — the user MUST keep claiming).
+  //   3. Otherwise, nothing (no swap in progress).
   useEffect(() => {
     const account = wallet.account;
     if (account === undefined) return;
+    const opts = { network: config.network, l2Account: account };
     try {
-      const restored = restoreSwap(window.localStorage.getItem(STORE_KEY), { network: config.network, l2Account: account });
-      if (restored !== undefined) setRecord(restored);
+      const fromKey = restoreSwap(window.localStorage.getItem(STORE_KEY), opts);
+      if (fromKey !== undefined && !TERMINAL_STAGES.includes(fromKey.stage)) {
+        setRecord(fromKey);
+        return;
+      }
     } catch {
-      /* a recovery aid only; chain state is the record */
+      // storage read failed; fall through to history scan
+    }
+    // Scan history for the most urgent non-terminal swap. revealAttempt swaps take priority
+    // because the secret is public and must keep being claimed until the escrow settles.
+    try {
+      const all = loadHistory(opts);
+      const open = all.filter((r) => !TERMINAL_STAGES.includes(r.stage));
+      if (open.length === 0) return;
+      const withReveal = open.filter((r) => r.revealAttempt !== undefined);
+      const candidate = withReveal.length > 0 ? withReveal[0] : open[0];
+      if (candidate !== undefined) setRecord(candidate);
+    } catch {
+      // history scan failed; leave record unset
     }
   }, [wallet.account, config.network]);
 
@@ -304,12 +348,15 @@ export function CrossLayerMarketPanel() {
     setBusy(true);
     setExecNotes([]);
     try {
-      // Pre-submission guard: refuse FUND steps if the account or network identity has changed.
-      // CLAIM and REFUND are not gated — they are recoveries and must remain available.
+      // Pre-submission guard: refuse FUND steps if the quote has expired, the account has
+      // changed, or the network has changed. CLAIM and REFUND are not gated — they are
+      // recoveries and must remain available as long as the escrow exists.
       if (action === 'FUND_L1' || action === 'FUND_L2') {
         const guardResult = runPreSubmissionChecks([
           checkAccountIdentity(record.l2Account, wallet.account),
           checkNetworkIdentity(record.network, config.network),
+          // Only enforce quote expiry when the verdict carries a maker-signed expiry time.
+          ...(verdict?.quoteExpiresAtMs !== undefined ? [checkQuoteExpiry(verdict.quoteExpiresAtMs)] : []),
         ]);
         if (!guardResult.ok) {
           setExecNotes([`Pre-submission check failed: ${guardResult.reason ?? 'unknown'}`]);
@@ -520,7 +567,12 @@ export function CrossLayerMarketPanel() {
                 chose to write. {escrowChainForOffer(invitation.direction).reason}
               </Notice>
             ) : verdict.actionable ? (
-              <Notice tone="info" title="Verified against chain">{describeVerdict(verdict)}</Notice>
+              <>
+                <Notice tone="info" title="Verified against chain">{describeVerdict(verdict)}</Notice>
+                {verdict.quoteExpiresAtMs !== undefined && (
+                  <QuoteExpiryCountdown expiresAtMs={verdict.quoteExpiresAtMs} />
+                )}
+              </>
             ) : (
               <Notice tone="danger" title="This offer does not match chain state">
                 {[...verdict.mismatches, ...verdict.blockers].join(' ')}

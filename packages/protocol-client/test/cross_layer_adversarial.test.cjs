@@ -24,6 +24,7 @@
  *   J. Malicious counterparty guard
  *   K. Expired deadlines
  *   L. Chain reorganisation uncertainty
+ *   M. Quote expiry (wall-clock) adversarial scenarios
  */
 'use strict';
 const test = require('node:test');
@@ -424,4 +425,127 @@ test('L2: UNKNOWN with revealAttempt AND escrow for L1 funder (MAKER) resumes cl
   });
   const verdict = pc.nextAction(unknownWithReveal, pos(50, 100_000));
   assert.equal(verdict.action, 'CLAIM_L2', 'UNKNOWN with revealAttempt + escrow for L1 funder: resume claim');
+});
+
+// ---------------------------------------------------------------------------
+// M. Quote expiry (wall-clock) adversarial scenarios
+// ---------------------------------------------------------------------------
+// These tests exercise verifyCrossLayerInvitation's wall-clock expiry check.
+// They use the ctx.nowMs override so the behaviour is deterministic and does
+// not depend on Date.now() in CI.
+
+// Minimal valid chain read shape used by verify tests:
+function makeChain(overrides = {}) {
+  return {
+    leg: 'L1',
+    chain: 'L1',
+    hashLockHex: 'cc'.repeat(32),
+    amountRaw: '1000000',
+    settled: false,
+    claimantOrDestination: 'tari1maker',
+    expiresAtEpoch: undefined,
+    refundHeight: 100720,
+    ...overrides,
+  };
+}
+
+// Minimal valid invitation that matches the chain read:
+function makeInvitation(overrides = {}) {
+  return {
+    v: 1,
+    swapId: 'swap-quote-test',
+    direction: 'L2_TO_L1',
+    network: 'esmeralda',
+    generation: 'gen-1',
+    makerL2PublicKey: 'aa'.repeat(64),
+    makerL1Address: 'tari1maker',
+    fundedLeg: 'L1',
+    hashLockHex: 'cc'.repeat(32),
+    l1MicroAmount: '1000000',
+    l2RawAmount: '1000000',
+    minFillRaw: '1',
+    maxFillRaw: '1000000',
+    l2ExpiresAtEpoch: 200,
+    l1RefundHeight: 100720,
+    l2ResourceAddress: 'resource_' + 'dd'.repeat(32),
+    takerL1Address: 'tari1taker',
+    ...overrides,
+  };
+}
+
+// Minimal valid ctx:
+function makeCtx(overrides = {}) {
+  return {
+    network: 'esmeralda',
+    generation: 'gen-1',
+    l2CurrentEpoch: 50,
+    l1TipHeight: 90000,
+    nowMs: 1_000_000,
+    ...overrides,
+  };
+}
+
+test('M1: expired quote is blocked — nowMs past quoteExpiresAtMs', () => {
+  const now = 1_000_000;
+  const invitation = makeInvitation({ quoteExpiresAtMs: now - 1 }); // already expired
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx({ nowMs: now }));
+  assert.equal(result.actionable, false, 'expired quote must not be actionable');
+  assert.ok(result.blockers.some((b) => /expired|expir/i.test(b)), 'blocker mentions expiry');
+});
+
+test('M2: quote with 29s remaining is blocked — 30s buffer not satisfied', () => {
+  const now = 1_000_000;
+  const quoteExpiresAtMs = now + 29_000; // 29 s — just below the 30 s buffer
+  const invitation = makeInvitation({ quoteExpiresAtMs });
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx({ nowMs: now }));
+  assert.equal(result.actionable, false, '29s remaining (buffer=30s) must not be actionable');
+  assert.ok(result.blockers.some((b) => /expired|expir/i.test(b)), 'blocker mentions expiry');
+});
+
+test('M3: quote with exactly 30s remaining is blocked — buffer boundary is inclusive', () => {
+  const now = 1_000_000;
+  const quoteExpiresAtMs = now + 30_000; // exactly 30 s — buffer requires strictly more
+  const invitation = makeInvitation({ quoteExpiresAtMs });
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx({ nowMs: now }));
+  // now + 30_000 >= quoteExpiresAtMs (now + 30_000), so this is blocked
+  assert.equal(result.actionable, false, 'exactly 30s remaining must be blocked (buffer boundary)');
+});
+
+test('M4: quote with 31s remaining is actionable — buffer satisfied', () => {
+  const now = 1_000_000;
+  const quoteExpiresAtMs = now + 31_000; // 31 s — just past the buffer
+  const invitation = makeInvitation({ quoteExpiresAtMs });
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx({ nowMs: now }));
+  assert.equal(result.actionable, true, '31s remaining satisfies the 30s buffer');
+  assert.equal(result.blockers.length, 0, 'no blockers when buffer is satisfied');
+  assert.equal(result.quoteExpiresAtMs, quoteExpiresAtMs, 'quoteExpiresAtMs is propagated to the verdict');
+});
+
+test('M5: absent quoteExpiresAtMs applies no expiry check — invitation is treated as open-ended', () => {
+  const invitation = makeInvitation(); // no quoteExpiresAtMs
+  const result = pc.verifyCrossLayerInvitation(invitation, makeChain(), makeCtx({ nowMs: 1_000_000 }));
+  assert.equal(result.actionable, true, 'no expiry field → no expiry blocker');
+  assert.equal(result.quoteExpiresAtMs, undefined, 'quoteExpiresAtMs absent when not set');
+  assert.ok(!result.blockers.some((b) => /expir/i.test(b)), 'no expiry blocker when field is absent');
+});
+
+test('M6: validateCrossLayerInvitation rejects negative quoteExpiresAtMs', () => {
+  assert.throws(
+    () => pc.validateCrossLayerInvitation({ ...makeInvitation(), quoteExpiresAtMs: -1 }),
+    /quoteExpiresAtMs/i,
+    'negative quoteExpiresAtMs must throw',
+  );
+});
+
+test('M7: validateCrossLayerInvitation rejects non-integer quoteExpiresAtMs', () => {
+  assert.throws(
+    () => pc.validateCrossLayerInvitation({ ...makeInvitation(), quoteExpiresAtMs: 1_000_000.5 }),
+    /quoteExpiresAtMs/i,
+    'fractional quoteExpiresAtMs must throw',
+  );
+});
+
+test('M8: validateCrossLayerInvitation accepts a valid quoteExpiresAtMs', () => {
+  const inv = pc.validateCrossLayerInvitation({ ...makeInvitation(), quoteExpiresAtMs: 2_000_000 });
+  assert.equal(inv.quoteExpiresAtMs, 2_000_000, 'valid quoteExpiresAtMs is preserved');
 });
