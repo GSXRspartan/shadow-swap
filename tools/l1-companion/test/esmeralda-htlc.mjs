@@ -12,7 +12,7 @@
  * SCOPE (what this test covers)
  * ─────────────────────────────
  *  L1 HTLC QUALIFICATION  ← this file
- *    • Wallet identity and version
+ *    • Wallet identity and version verification (fail-closed network gate)
  *    • Balance pre-flight
  *    • Fund HTLC → observe OUTPUT → verify commitment + TariScript
  *    • Claim with correct preimage → observe SPENT by CLAIM
@@ -37,35 +37,50 @@
  *  2. Wallet synced on Esmeralda and funded with ≥ 0.21 tXTM
  *     (two HTLCs × 0.1 tXTM + fee buffer)
  *  3. Obtain tXTM from the faucet at https://testnet-faucet.supportxtm.com/
- *     with your wallet's interactive address (shown by this runner in --dry-run).
+ *     using your wallet's address in base58 or emoji ID format
+ *     (copy from Tari Universe Desktop — NOT the raw hex bytes shown here)
  *
  * USAGE
  * -----
- *  Dry-run (safe, no transactions):
+ *  Print plan only (no wallet connection):
+ *    node tools/l1-companion/test/esmeralda-htlc.mjs --plan-only
+ *
+ *  Dry-run (safe, no transactions — connects to wallet):
  *    node tools/l1-companion/test/esmeralda-htlc.mjs
  *    node tools/l1-companion/test/esmeralda-htlc.mjs --dry-run
  *
  *  Fund + claim test only (submits 2 transactions):
  *    node tools/l1-companion/test/esmeralda-htlc.mjs --submit --test=claim
  *
- *  Fund + refund test (submits 2 transactions; run after timelock expires):
- *    node tools/l1-companion/test/esmeralda-htlc.mjs --submit --test=refund
+ *  Fund + refund test (submits 1 transaction; run after timelock expires):
+ *    node tools/l1-companion/test/esmeralda-htlc.mjs --submit --test=refund --observe=<outputHashHex>
  *
- *  Error path tests (submits 1 transaction, then attempts 3 rejections):
+ *  Error path tests (submits transactions, then attempts rejections):
  *    node tools/l1-companion/test/esmeralda-htlc.mjs --submit --test=errors
  *
- *  All tests (submits ~5 transactions):
+ *  All tests (submits ~5 transactions; leaves pending refund HTLC):
  *    node tools/l1-companion/test/esmeralda-htlc.mjs --submit --test=all
+ *
+ *  Show and check pending journal entries:
+ *    node tools/l1-companion/test/esmeralda-htlc.mjs --recover
  *
  *  Override endpoints:
  *    --walletd=127.0.0.1:18143
  *    --base-node=127.0.0.1:18142
  *
- *  Override HTLC amount (default 100_000_000 μT = 0.1 tXTM):
- *    --amount-micro=100000000
+ *  Override HTLC amount (default 100_000 μT = 0.1 tXTM):
+ *    --amount-micro=100000
  *
  *  Observe an existing output (no submit needed):
- *    --observe=<outputHashHex>
+ *    --test=observe --observe=<outputHashHex>
+ *
+ *  Non-interactive (CI/scripted): requires explicit --yes flag
+ *    --submit --test=claim --yes
+ *
+ * DENOMINATION
+ * ------------
+ *  1 XTM = 1,000,000 μT (micro-XTM)
+ *  0.1 tXTM = 100,000 μT
  *
  * SECURITY NOTE
  * -------------
@@ -73,14 +88,18 @@
  * CONSENSUS_UNSAFE gate — because it is a supervised local test, not an
  * automated dApp flow.  The bridge's gate is NOT disabled; it continues
  * to block automated Esmeralda HTLC submissions from web dApps.
+ * The network gate here independently verifies the wallet is on Esmeralda
+ * before any submission.
  */
 
-import { createCompanion, decodeHtlcScript } from '../companion.mjs';
+import { createCompanion, loadServices, pc } from '../companion.mjs';
+import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import grpc from '@grpc/grpc-js';
 
 // ─── CLI args ───────────────────────────────────────────────────────────────
 
@@ -91,21 +110,168 @@ const args = Object.fromEntries(
   }),
 );
 
-const DRY_RUN     = !args.submit;
-const TEST_SUITE  = String(args.test ?? 'claim');      // claim | refund | errors | all
-const WALLETD     = String(args.walletd ?? '127.0.0.1:18143');
-const BASE_NODE   = String(args['base-node'] ?? '127.0.0.1:18142');
-const AMOUNT_MICRO = BigInt(args['amount-micro'] ?? 100_000_000);  // 0.1 tXTM
+export const AMOUNT_MICRO_DEFAULT = 100_000n;  // 0.1 tXTM = 100,000 μT
+
+const DRY_RUN      = !args.submit;
+const TEST_SUITE   = String(args.test ?? 'claim');  // claim | errors | refund | all | observe
+const WALLETD      = String(args.walletd ?? '127.0.0.1:18143');
+const BASE_NODE    = String(args['base-node'] ?? '127.0.0.1:18142');
+const AMOUNT_MICRO = BigInt(args['amount-micro'] ?? AMOUNT_MICRO_DEFAULT);
 const OBSERVE_HASH = args.observe ? String(args.observe) : null;
 
 const FEE_PER_GRAM = 5n;
 const FEE_BUFFER   = FEE_PER_GRAM * 200n; // generous per-tx fee estimate
 
-// ─── Report ─────────────────────────────────────────────────────────────────
+// ─── Error types ────────────────────────────────────────────────────────────
+
+export class AbortError extends Error {
+  constructor(msg) { super(msg); this.name = 'AbortError'; }
+}
+
+// ─── Denomination helper ─────────────────────────────────────────────────────
+
+export function formatMicro(microT) {
+  return (Number(BigInt(microT)) / 1_000_000).toFixed(6) + ' tXTM';
+}
+
+// ─── ID validation ───────────────────────────────────────────────────────────
+
+export function validateOutputHash(h) {
+  if (typeof h !== 'string' || !/^[0-9a-f]{64}$/.test(h)) {
+    throw new Error(`Invalid output hash: "${String(h).slice(0, 16)}…" (expected 64 lowercase hex chars)`);
+  }
+  return h;
+}
+
+export function validatePreimage(p) {
+  if (typeof p !== 'string' || !/^[0-9a-f]{64}$/.test(p)) {
+    throw new Error('Invalid preimage: expected 64 lowercase hex chars');
+  }
+  return p;
+}
+
+export function validateTxId(id) {
+  const str = String(id ?? '');
+  if (!str) throw new Error('Invalid txId: empty string');
+  const n = BigInt(str);
+  if (n <= 0n) throw new Error(`Invalid txId: ${id}`);
+  return str;
+}
+
+// ─── Exit code mapping ───────────────────────────────────────────────────────
+
+export function exitCode(result) {
+  switch (result) {
+    case 'PASS':      return 0;
+    case 'DRY-RUN':   return 0;
+    case 'PLAN-ONLY': return 0;
+    case 'FAIL':      return 1;
+    case 'ERROR':     return 1;
+    case 'ABORTED':   return 3;
+    default:          return 2; // QUALIFICATION_INCOMPLETE, PARTIAL, INCONCLUSIVE, PENDING, TIMELOCK_NOT_REACHED
+  }
+}
+
+// ─── Recovery journal ────────────────────────────────────────────────────────
+
+function journalDir() { return path.join(os.homedir(), '.shadow-swap-bridge'); }
+export function journalPath() { return path.join(journalDir(), 'htlc-journal.ndjson'); }
+export function preimageStorePath(outputHashHex) {
+  return path.join(journalDir(), `htlc-preimage-${outputHashHex.slice(0, 8)}.bin`);
+}
+
+export function appendJournal(entry) {
+  pc.assertNoPreimage(entry); // throws if any key matches /pre.?image|secret|spend.?key|seed/i
+  const dir = journalDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const line = JSON.stringify({ ...entry, ts: new Date().toISOString() }) + '\n';
+  fs.appendFileSync(journalPath(), line, { mode: 0o600 });
+}
+
+export function savePreimage(outputHashHex, preimageHex) {
+  const dir = journalDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const p = preimageStorePath(outputHashHex);
+  fs.writeFileSync(p, Buffer.from(preimageHex, 'hex'), { mode: 0o600 });
+}
+
+export function loadPreimage(outputHashHex) {
+  const p = preimageStorePath(outputHashHex);
+  if (!fs.existsSync(p)) return null;
+  return fs.readFileSync(p).toString('hex');
+}
+
+export function readJournal() {
+  if (!fs.existsSync(journalPath())) return [];
+  return fs.readFileSync(journalPath(), 'utf8')
+    .split('\n').filter(Boolean)
+    .map((line) => { try { return JSON.parse(line); } catch { return null; } })
+    .filter(Boolean);
+}
+
+// ─── Confirmation polling ─────────────────────────────────────────────────────
+
+export async function pollUntil(companion, outputHashHex, party, {
+  targetKind,
+  minConfirmations = 1,
+  expectedBy,
+  maxWaitMs = 300_000,
+  pollMs = 10_000,
+} = {}) {
+  const start = Date.now();
+  while (Date.now() - start < maxWaitMs) {
+    const obs = await companion.observeOutput(outputHashHex, party);
+    if (obs.kind === targetKind) {
+      const confs = obs.confirmations ?? 0;
+      if (confs >= minConfirmations) {
+        if (!expectedBy || obs.by === expectedBy) return { ok: true, obs };
+        if (obs.kind === 'SPENT') {
+          return { ok: false, obs, reason: `Spent by ${obs.by}, expected ${expectedBy}` };
+        }
+      }
+    } else if (obs.kind !== 'ABSENT' && targetKind === 'OUTPUT') {
+      return { ok: false, obs, reason: `Unexpected kind ${obs.kind}, expected ${targetKind}` };
+    }
+    process.stdout.write('.');
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+  return { ok: false, obs: { kind: 'ABSENT' }, reason: 'timeout' };
+}
+
+// ─── Negative test helper ────────────────────────────────────────────────────
+
+export async function expectGrpcCode(label, fn, expectedCode) {
+  try {
+    await fn();
+    return { result: 'FAIL', reason: `Expected gRPC ${expectedCode} but call succeeded` };
+  } catch (e) {
+    const code = typeof e.code === 'number' ? e.code : null;
+    if (code === expectedCode) {
+      return { result: 'PASS', grpcCode: code, message: e.message };
+    }
+    // Connection errors, timeouts, cancelled → INCONCLUSIVE (not a valid protocol rejection)
+    if (code === 14 || code === 4 || code === 1 || code === null) {
+      return {
+        result: 'INCONCLUSIVE',
+        grpcCode: code,
+        message: e.message,
+        reason: 'Network/timeout/connection error — cannot determine if rejection is correct protocol behaviour',
+      };
+    }
+    return {
+      result: 'FAIL',
+      grpcCode: code,
+      message: e.message,
+      reason: `Wrong gRPC code: expected ${expectedCode}, got ${code}`,
+    };
+  }
+}
+
+// ─── Report ──────────────────────────────────────────────────────────────────
 
 const report = {
   runner: 'esmeralda-htlc',
-  version: '1.0',
+  version: '2.0',
   startedAt: new Date().toISOString(),
   dryRun: DRY_RUN,
   testSuite: TEST_SUITE,
@@ -121,175 +287,303 @@ const report = {
 };
 
 function rec(name, result, evidence = {}) {
+  pc.assertNoPreimage(evidence); // hard-stop if preimage leaks into any report entry
   const entry = { name, result, ...evidence };
   report.tests.push(entry);
   return entry;
 }
 
-// ─── Helpers ────────────────────────────────────────────────────────────────
-
-const hex = (b) => Buffer.from(b ?? []).toString('hex');
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 
 function step(label) {
   console.log(`\n${'─'.repeat(70)}`);
   console.log(`  ${label}`);
   console.log(`${'─'.repeat(70)}`);
 }
-
 function ok(label, data) {
   console.log(`  ✓  ${label}`);
-  if (data) {
-    for (const [k, v] of Object.entries(data)) console.log(`     ${k}: ${v}`);
-  }
+  if (data) for (const [k, v] of Object.entries(data)) console.log(`     ${k}: ${v}`);
 }
-
 function fail(label, err) {
   console.error(`  ✗  ${label}: ${err?.message ?? err}`);
 }
 
-function skip(label) {
-  console.log(`  ·  ${label} [DRY-RUN — skipped]`);
-}
-
-async function confirm(msg) {
-  if (!process.stdin.isTTY || args['no-interactive']) return true;
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => {
-    rl.question(`\n  >>> ${msg} [y/N] `, (ans) => {
-      rl.close();
-      resolve(ans.trim().toLowerCase() === 'y');
-    });
-  });
-}
-
 function saveReport() {
-  const dir = path.join(os.homedir(), '.shadow-swap-bridge');
+  const dir = journalDir();
   fs.mkdirSync(dir, { recursive: true });
   const ts  = new Date().toISOString().replace(/[:.]/g, '-');
   const out = path.join(dir, `esmeralda-htlc-report-${ts}.json`);
-  fs.writeFileSync(out, JSON.stringify(report, null, 2), { mode: 0o600 });
+  const redacted = { ...report };
+  pc.assertNoPreimage(redacted); // ensure no preimage in report
+  fs.writeFileSync(out, JSON.stringify(redacted, null, 2), { mode: 0o600 });
   console.log(`\n  Report saved: ${out}`);
   return out;
 }
 
-// ─── Wait helper (for confirmation polling) ──────────────────────────────────
+// ─── Interactive auth ─────────────────────────────────────────────────────────
 
-async function waitForConfirmation(companion, outputHashHex, party, maxWaitMs = 300_000, pollMs = 10_000) {
-  const start = Date.now();
-  while (Date.now() - start < maxWaitMs) {
-    const obs = await companion.observeOutput(outputHashHex, party);
-    if (obs.kind !== 'ABSENT') return obs;
-    process.stdout.write('.');
-    await new Promise((r) => setTimeout(r, pollMs));
+async function requireApproval(label) {
+  if (DRY_RUN) {
+    console.log(`  ·  DRY-RUN: would submit "${label}"`);
+    return;
   }
-  return { kind: 'ABSENT' };
+  if (!process.stdin.isTTY && !args.yes) {
+    throw new AbortError(
+      `Non-interactive mode requires --yes for transaction submission. Aborting before: ${label}`
+    );
+  }
+  if (args.yes) {
+    console.log(`  ·  --yes: auto-approving "${label}"`);
+    return;
+  }
+  const ans = await new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(`\n  >>> Submit "${label}"? [y/N] `, (a) => { rl.close(); resolve(a); });
+  });
+  if (ans.trim().toLowerCase() !== 'y') {
+    throw new AbortError(`User declined: ${label}`);
+  }
 }
 
-// ─── Main ────────────────────────────────────────────────────────────────────
+// ─── Raw gRPC helpers (for GetState + GetNetworkStatus) ──────────────────────
+
+function makeRawClients() {
+  const { Wallet, BaseNode } = loadServices();
+  const creds = grpc.credentials.createInsecure();
+  return {
+    wallet: new Wallet(WALLETD, creds),
+    node: new BaseNode(BASE_NODE, creds),
+  };
+}
+
+function rawUnary(client, method, req, ms = 15_000) {
+  return new Promise((res, rej) => {
+    client[method](req, { deadline: Date.now() + ms }, (e, r) => (e ? rej(e) : res(r)));
+  });
+}
+
+// ─── Network qualification gate ───────────────────────────────────────────────
+
+async function runNetworkGate(companion, raw) {
+  step('NETWORK QUALIFICATION GATE — fail-closed');
+
+  // 1. Get wallet address — network byte[0] is the ONLY authoritative network source
+  const addrResp = await rawUnary(raw.wallet, 'GetAddress', {});
+  const interactive = Buffer.from(addrResp.interactive_address ?? []);
+  if (!interactive.length) throw new Error('GetAddress returned empty interactive_address');
+
+  const networkByte = interactive[0];
+  const networkName = pc.networkForByte(networkByte);
+  const interactiveHex = interactive.toString('hex');
+  const oneSidedHex = Buffer.from(addrResp.one_sided_address ?? []).toString('hex');
+
+  console.log(`\n  Wallet address bytes (hex): ${interactiveHex}`);
+  console.log(`  Network byte:               0x${networkByte.toString(16).padStart(2, '0')} → ${networkName ?? '(unknown)'}`);
+  console.log(`\n  IMPORTANT: The faucet at https://testnet-faucet.supportxtm.com/ requires`);
+  console.log(`  your Tari address in base58 or emoji ID format, NOT the raw hex above.`);
+  console.log(`  Copy your address from: Tari Universe Desktop → Receive → copy address string.\n`);
+
+  // Hard stop: mainnet wallet
+  if (networkName === 'mainnet') {
+    throw new Error(pc.L1_MAINNET_REFUSAL);
+  }
+  // Hard stop: unknown network
+  if (!networkName || !pc.L1_APPROVED_NETWORKS.includes(networkName)) {
+    throw new Error(
+      `Network byte 0x${networkByte.toString(16)} is not a recognised testnet. ` +
+      `Known approved networks: ${pc.L1_APPROVED_NETWORKS.join(', ')}. ` +
+      `Cannot proceed safely on an unknown or unapproved network.`
+    );
+  }
+  // Warning: non-esmeralda approved network
+  if (networkName !== 'esmeralda') {
+    console.error(`\n  WARNING: Wallet is on "${networkName}", not "esmeralda".`);
+    console.error(`  Testnet qualification will be for network "${networkName}".`);
+    if (!args.yes) {
+      throw new AbortError(
+        `Non-esmeralda network "${networkName}" requires --yes to proceed. ` +
+        `Add --yes to run on this network.`
+      );
+    }
+  }
+
+  // 2. Get node tip height
+  const nodeHeight = await companion.tipHeight();
+  if (nodeHeight <= 0) {
+    throw new Error('Base node tip height is 0 — no blocks, not connected to any network');
+  }
+
+  // 3. Get wallet scanned height from GetState
+  const stateResp = await rawUnary(raw.wallet, 'GetState', {});
+  const scannedHeight = Number(stateResp.scanned_height ?? 0);
+
+  // 4. Sync check
+  const sync = pc.assessSync({ tipHeight: nodeHeight, scannedHeight });
+  if (!sync.ok) {
+    throw new Error(`Wallet sync check failed: ${sync.reason}`);
+  }
+
+  // 5. Peer connectivity check
+  let numPeers = 0;
+  try {
+    const netStatus = await rawUnary(raw.node, 'GetNetworkStatus', {});
+    numPeers = Number(netStatus.num_node_connections ?? 0);
+  } catch {
+    // GetNetworkStatus not critical — log and continue
+    console.log('  ·  GetNetworkStatus unavailable (non-critical)');
+  }
+
+  if (nodeHeight === 0 && numPeers === 0) {
+    throw new Error('Base node has no peers and no blocks — not connected to any network');
+  }
+
+  ok('Network gate PASSED', {
+    network: networkName,
+    networkByte: `0x${networkByte.toString(16).padStart(2, '0')}`,
+    nodeTip: nodeHeight,
+    walletScanned: scannedHeight,
+    syncGapBlocks: sync.gapBlocks,
+    peers: numPeers,
+  });
+
+  return { networkByte, networkName, interactiveHex, oneSidedHex, nodeHeight, scannedHeight, numPeers };
+}
+
+// ─── Main ─────────────────────────────────────────────────────────────────────
 
 async function main() {
   console.log('\n╔══════════════════════════════════════════════════════════════════╗');
   console.log('║   Shadow Swap — Esmeralda L1 HTLC Qualification Test Runner     ║');
   console.log('╚══════════════════════════════════════════════════════════════════╝\n');
 
-  if (DRY_RUN) {
+  if (DRY_RUN && !args['plan-only']) {
     console.log('  MODE: DRY-RUN (no transactions will be submitted)');
     console.log('  Pass --submit to execute real transactions.\n');
-  } else {
+  } else if (!args['plan-only']) {
     console.log('  MODE: LIVE — REAL TRANSACTIONS WILL BE SUBMITTED TO ESMERALDA');
     console.log(`  Suite: ${TEST_SUITE}\n`);
   }
 
+  // ── Plan-only: no wallet connection ───────────────────────────────────────
+
+  if (args['plan-only']) {
+    step('TEST PLAN (--plan-only, no wallet connection)');
+    console.log(`\n  Default HTLC amount: ${AMOUNT_MICRO} μT = ${formatMicro(AMOUNT_MICRO)}`);
+    console.log('  Suites available: claim | errors | refund | all | observe\n');
+    console.log('  CLAIM TEST (T01–T07)');
+    console.log(`    T01  SendShaAtomicSwapTransaction to self, ${AMOUNT_MICRO} μT`);
+    console.log('    T02  SearchPaymentReferencesViaOutputHash — confirm OUTPUT');
+    console.log('    T03  FetchMatchingUtxos — decode HTLC TariScript, verify hashLock');
+    console.log('    T04  ClaimShaAtomicSwapTransaction with correct preimage');
+    console.log('    T05  SearchPaymentReferencesViaOutputHash — confirm SPENT by CLAIM');
+    console.log('    T06  Verify CLAIM tx in GetTransactionInfo');
+    console.log('    T07  Confirm commitment opening: minimumValuePromise >= amountMicro\n');
+    console.log('  ERROR PATH TESTS (T08–T11)');
+    console.log('    T08  Fund HTLC, attempt claim with WRONG preimage → INVALID_ARGUMENT (3)');
+    console.log('    T09  Double-claim on spent output → FAILED_PRECONDITION (9)');
+    console.log('    T10  Refund before timelock → FAILED_PRECONDITION (9)');
+    console.log('    T11  Fund HTLC — leaves pending refund (requires 720 blocks ≈ 24 h)\n');
+    console.log('  REFUND TEST (T12–T13)');
+    console.log('    T12  Use --observe=<hash> for existing output; check timelock');
+    console.log('    T13  ClaimHtlcRefundTransaction after 720 blocks (~24 h)\n');
+    console.log('  Prerequisites:');
+    console.log('    1. Tari Universe Desktop running (walletd at 127.0.0.1:18143)');
+    console.log('    2. Base node at 127.0.0.1:18142 (or embedded in Universe Desktop)');
+    console.log('    3. Wallet funded with ≥ 0.21 tXTM from faucet:');
+    console.log('       https://testnet-faucet.supportxtm.com/');
+    console.log('       Copy address from Tari Universe Desktop in base58/emoji format\n');
+    console.log('  CONSENSUS_UNSAFE note:');
+    console.log('    This runner calls companion.mjs directly (not through the bridge).');
+    console.log("    The bridge's CONSENSUS_UNSAFE gate remains active for Esmeralda.");
+    console.log('    These L1 tests are supervised local execution only.\n');
+    report.overallResult = 'PLAN-ONLY';
+    return 0;
+  }
+
   const companion = createCompanion({ walletAddress: WALLETD, baseNodeAddress: BASE_NODE });
+  const raw = makeRawClients();
 
   try {
-    // ── Preflight ──────────────────────────────────────────────────────────
+    // ── Network qualification gate (always, even in dry-run) ───────────────
 
-    // In --plan-only mode we skip wallet connectivity and just print the plan.
-    if (args['plan-only']) {
-      step('TEST PLAN (--plan-only, no wallet connection)');
-      console.log('\n  Suites available: claim | errors | refund | all\n');
-      console.log('  CLAIM TEST (T01–T07)');
-      console.log(`    T01  SendShaAtomicSwapTransaction to self, ${AMOUNT_MICRO} μT`);
-      console.log('    T02  SearchPaymentReferencesViaOutputHash — confirm OUTPUT');
-      console.log('    T03  FetchMatchingUtxos — decode HTLC TariScript, verify hashLock');
-      console.log('    T04  ClaimShaAtomicSwapTransaction with correct preimage');
-      console.log('    T05  SearchPaymentReferencesViaOutputHash — confirm SPENT by CLAIM');
-      console.log('    T06  Verify CLAIM tx in GetTransactionInfo');
-      console.log('    T07  Confirm commitment opening: amount ≥ minimum_value_promise\n');
-      console.log('  ERROR PATH TESTS (T08–T11)');
-      console.log('    T08  Fund HTLC, attempt claim with WRONG preimage → INVALID_ARGUMENT (3)');
-      console.log('    T09  Double-claim on spent output → FAILED_PRECONDITION (9)');
-      console.log('    T10  Refund before timelock → FAILED_PRECONDITION (9)\n');
-      console.log('  REFUND TEST (T12–T13)');
-      console.log('    T12  Fund HTLC (or use --observe=<hash> for existing output)');
-      console.log('    T13  ClaimHtlcRefundTransaction after 720 blocks (~24 h)');
-      console.log('         Pass --observe=<hash> to skip the fund step\n');
-      console.log('  Prerequisites:');
-      console.log('    1. Tari Universe Desktop running (walletd at 127.0.0.1:18143)');
-      console.log('    2. Base node at 127.0.0.1:18142 (or embedded in Universe Desktop)');
-      console.log('    3. Wallet funded with ≥ 0.21 tXTM from faucet:');
-      console.log('       https://testnet-faucet.supportxtm.com/');
-      console.log('       (use interactive address from GetAddress — shown in --dry-run)\n');
-      console.log('  CONSENSUS_UNSAFE note:');
-      console.log('    This runner calls companion.mjs directly (not through the bridge).');
-      console.log('    The bridge\'s CONSENSUS_UNSAFE gate remains active for Esmeralda.');
-      console.log('    These L1 tests are supervised local execution only.\n');
-      report.overallResult = 'PLAN-ONLY';
-      return;
-    }
-
-    step('PREFLIGHT — Wallet identity and connectivity');
-
-    // Version
-    let walletVersion = null;
+    let identity;
     try {
-      const { unary } = await importUnary(companion);
-      const vr = await unary('GetVersion', {});
-      walletVersion = vr?.version ?? null;
-      ok('walletd version', { version: walletVersion ?? '(not returned)' });
+      identity = await runNetworkGate(companion, raw);
     } catch (e) {
-      // GetVersion not wired into companion helper — that's fine, GetAddress confirms connectivity
-      console.log('  ·  GetVersion skipped (not in companion helper)');
+      if (e instanceof AbortError) {
+        console.error(`\n  ABORTED: ${e.message}`);
+        report.overallResult = 'ABORTED';
+        rec('network-gate', 'FAIL', { reason: e.message });
+        return exitCode('ABORTED');
+      }
+      throw e;
     }
 
-    // Address (identity)
-    const addr = await companion.getAddress();
-    if (!addr.interactiveHex && !addr.oneSidedHex) throw new Error('Empty address from GetAddress');
-    ok('L1 wallet address (interactive)', { hex: addr.interactiveHex });
-    ok('L1 wallet address (one-sided)',   { hex: addr.oneSidedHex });
-    report.identity = { interactiveHex: addr.interactiveHex, oneSidedHex: addr.oneSidedHex };
+    report.identity = {
+      networkByte: `0x${identity.networkByte.toString(16).padStart(2, '0')}`,
+      networkName: identity.networkName,
+      interactiveHex: identity.interactiveHex,
+      oneSidedHex: identity.oneSidedHex,
+    };
 
-    // Balance
+    rec('network-gate', 'PASS', {
+      networkByte: `0x${identity.networkByte.toString(16).padStart(2, '0')}`,
+      networkName: identity.networkName,
+      nodeTip: identity.nodeHeight,
+      walletScanned: identity.scannedHeight,
+    });
+
+    // ── Balance ────────────────────────────────────────────────────────────
+
+    step('PREFLIGHT — Balance and version');
+
     const bal = await companion.getBalance();
     ok('balance', {
-      available: `${bal.available} μT (${(Number(bal.available) / 1e6).toFixed(6)} tXTM)`,
+      available: `${bal.available} μT (${formatMicro(BigInt(bal.available))})`,
       pendingIn: `${bal.pendingIncoming} μT`,
       pendingOut: `${bal.pendingOutgoing} μT`,
     });
     report.balance = bal;
-
-    // Tip
-    const tip = await companion.tipHeight();
-    ok('tip height', { blocks: tip });
-    report.tipHeight = tip;
+    report.tipHeight = identity.nodeHeight;
 
     rec('preflight', 'PASS', {
-      walletVersion,
-      interactiveAddressHex: addr.interactiveHex,
-      oneSidedAddressHex: addr.oneSidedHex,
+      networkName: identity.networkName,
       availableBalance: bal.available,
-      tipHeight: tip,
+      tipHeight: identity.nodeHeight,
     });
 
-    // ── Standalone observe mode ────────────────────────────────────────────
+    // ── Recover mode ───────────────────────────────────────────────────────
 
-    if (OBSERVE_HASH) {
-      step(`OBSERVE — ${OBSERVE_HASH}`);
-      const obs = await companion.observeOutput(OBSERVE_HASH, { role: 'CLAIMANT' });
-      ok('observe result', { kind: obs.kind, ...obs });
-      rec('observe', obs.kind === 'ABSENT' ? 'ABSENT' : 'PASS', obs);
-      return;
+    if (args.recover) {
+      step('RECOVERY — Pending journal entries');
+      const entries = readJournal().filter((e) => e.status === 'FUNDED');
+      if (!entries.length) {
+        console.log('  No FUNDED entries in journal.');
+      } else {
+        for (const e of entries) {
+          console.log(`\n  outputHash: ${e.outputHashHex?.slice(0, 16)}…`);
+          console.log(`  funded at:  ${e.ts}`);
+          console.log(`  suite:      ${e.suite}`);
+          try {
+            const obs = await companion.observeOutput(e.outputHashHex, { role: 'FUNDER' });
+            console.log(`  on-chain:   ${obs.kind}${obs.by ? ' by ' + obs.by : ''}`);
+            if (obs.kind === 'OUTPUT' && obs.scriptRefundHeight) {
+              const tip = identity.nodeHeight;
+              const blocksLeft = obs.scriptRefundHeight - tip;
+              if (blocksLeft > 0) {
+                console.log(`  timelock:   ${blocksLeft} blocks left (≈ ${Math.ceil(blocksLeft * 2 / 60)} h)`);
+                console.log(`  resume:     node esmeralda-htlc.mjs --submit --test=refund --observe=${e.outputHashHex}`);
+              } else {
+                console.log(`  TIMELOCK EXPIRED — ready to refund`);
+                console.log(`  refund:     node esmeralda-htlc.mjs --submit --test=refund --observe=${e.outputHashHex}`);
+              }
+            }
+          } catch (re) {
+            console.log(`  on-chain:   ERROR: ${re.message}`);
+          }
+        }
+      }
+      return 0;
     }
 
     // ── Balance gate ───────────────────────────────────────────────────────
@@ -297,14 +591,14 @@ async function main() {
     const needed = AMOUNT_MICRO * 2n + FEE_BUFFER * 4n;
     if (BigInt(bal.available) < needed) {
       console.error(`\n  INSUFFICIENT BALANCE`);
-      console.error(`  Available: ${bal.available} μT`);
-      console.error(`  Needed:    ${needed} μT (2 HTLCs × ${AMOUNT_MICRO} + fee buffer)`);
+      console.error(`  Available: ${bal.available} μT (${formatMicro(BigInt(bal.available))})`);
+      console.error(`  Needed:    ${needed} μT (${formatMicro(needed)})`);
       console.error(`\n  Fund this address at the Esmeralda faucet:`);
       console.error(`  https://testnet-faucet.supportxtm.com/`);
-      console.error(`  Interactive address: ${addr.interactiveHex}`);
+      console.error(`  Copy your address from Tari Universe Desktop in base58/emoji format.`);
       rec('balance-gate', 'FAIL', { available: bal.available, needed: String(needed) });
       report.overallResult = 'FAIL';
-      return;
+      return exitCode('FAIL');
     }
     ok('balance gate', { available: bal.available, needed: String(needed) });
 
@@ -313,48 +607,43 @@ async function main() {
     if (DRY_RUN) {
       step('DRY-RUN PLAN');
       console.log('\n  What --submit would do:\n');
-
       if (TEST_SUITE === 'claim' || TEST_SUITE === 'all') {
-        console.log('  CLAIM TEST (T01–T07)');
-        console.log(`    T01  SendShaAtomicSwapTransaction to self, ${AMOUNT_MICRO} μT`);
-        console.log('    T02  SearchPaymentReferencesViaOutputHash — confirm OUTPUT');
-        console.log('    T03  FetchMatchingUtxos — decode HTLC TariScript, verify hashLock');
-        console.log('    T04  ClaimShaAtomicSwapTransaction with correct preimage');
-        console.log('    T05  SearchPaymentReferencesViaOutputHash — confirm SPENT by CLAIM');
-        console.log('    T06  Verify CLAIM tx in GetTransactionInfo');
-        console.log(`    T07  Confirm commitment opening: amount ≥ ${AMOUNT_MICRO} μT`);
+        console.log(`  CLAIM TEST (T01–T07): ${AMOUNT_MICRO} μT = ${formatMicro(AMOUNT_MICRO)}`);
       }
-
       if (TEST_SUITE === 'errors' || TEST_SUITE === 'all') {
-        console.log('\n  ERROR PATH TESTS (T08–T10)');
-        console.log(`    T08  Fund HTLC, then ClaimShaAtomicSwap with WRONG preimage → INVALID_ARGUMENT (code 3)`);
-        console.log('    T09  ClaimShaAtomicSwap second time on spent output → FAILED_PRECONDITION (code 9)');
-        console.log('    T10  ClaimHtlcRefundTransaction before timelock → FAILED_PRECONDITION (code 9)');
+        console.log('  ERROR PATH TESTS (T08–T11): wrong preimage, double-claim, pre-timelock refund');
       }
-
-      if (TEST_SUITE === 'refund' || TEST_SUITE === 'all') {
-        console.log('\n  REFUND TEST (T11–T13)');
-        console.log(`    T11  Fund HTLC (or use existing output hash)`);
-        console.log('    T12  Wait for refundHeight (720 blocks ≈ 24 h on Esmeralda)');
-        console.log('    T13  ClaimHtlcRefundTransaction — confirm SPENT by REFUND');
-        console.log('\n  NOTE: Use --test=refund --output-hash=<hash> after timelock expires');
-        console.log('        to claim refund on a previously funded output.');
+      if (TEST_SUITE === 'refund') {
+        const obs = OBSERVE_HASH
+          ? `resume existing HTLC ${OBSERVE_HASH.slice(0, 8)}…`
+          : `fund new HTLC (${formatMicro(AMOUNT_MICRO)})`;
+        console.log(`  REFUND TEST (T12–T13): ${obs}`);
       }
-
+      if (TEST_SUITE === 'observe') {
+        console.log(`  OBSERVE: ${OBSERVE_HASH ?? '(no --observe= hash provided)'}`);
+      }
       console.log('\n  Pass --submit to run.\n');
       rec('dry-run-plan', 'PASS', { suite: TEST_SUITE });
       report.overallResult = 'DRY-RUN';
-      return;
+      return 0;
     }
 
-    // ─────────────────────────────────────────────────────────────────────────
+    // ─────────────────────────────────────────────────────────────────────
     // LIVE TESTS
-    // ─────────────────────────────────────────────────────────────────────────
+    // ─────────────────────────────────────────────────────────────────────
 
-    if (!await confirm(`About to submit real Esmeralda transactions. Suite: ${TEST_SUITE}. Continue?`)) {
-      console.log('\n  Aborted by user.');
-      report.overallResult = 'ABORTED';
-      return;
+    // ── Standalone observe mode ────────────────────────────────────────────
+
+    if (TEST_SUITE === 'observe') {
+      if (!OBSERVE_HASH) {
+        throw new Error('--test=observe requires --observe=<outputHashHex>');
+      }
+      step(`OBSERVE — ${OBSERVE_HASH}`);
+      const obs = await companion.observeOutput(OBSERVE_HASH, { role: 'CLAIMANT' });
+      ok('observe result', { kind: obs.kind, ...(obs.by ? { by: obs.by } : {}), confirmations: obs.confirmations });
+      rec('observe', obs.kind === 'ABSENT' ? 'ABSENT' : 'PASS', obs);
+      report.overallResult = 'PASS';
+      return 0;
     }
 
     // ── CLAIM TEST ─────────────────────────────────────────────────────────
@@ -362,100 +651,118 @@ async function main() {
     if (TEST_SUITE === 'claim' || TEST_SUITE === 'all') {
       step('CLAIM TEST — T01: Fund HTLC');
 
+      await requireApproval(`SendShaAtomicSwapTransaction — ${AMOUNT_MICRO} μT HTLC`);
+
       const fundRes = await companion.sendShaAtomicSwap({
-        address:          addr.oneSidedHex,  // fund to self (one-sided)
-        amountMicroRaw:   String(AMOUNT_MICRO),
-        feePerGramRaw:    String(FEE_PER_GRAM),
-        rawPaymentIdHex:  '',
+        address:         identity.oneSidedHex,
+        amountMicroRaw:  String(AMOUNT_MICRO),
+        feePerGramRaw:   String(FEE_PER_GRAM),
+        rawPaymentIdHex: '',
       });
 
-      const txId       = String(fundRes.transaction_id ?? fundRes.transactionId ?? '');
-      const preimageHex = String(fundRes.pre_image ?? fundRes.preimageHex ?? '');
-      const outputHashHex = String(fundRes.output_hash ?? fundRes.outputHashHex ?? '');
+      // Extract and validate all returned fields immediately
+      const rawTxId        = String(fundRes.transaction_id ?? fundRes.transactionId ?? '');
+      const rawPreimage    = String(fundRes.pre_image ?? fundRes.preimageHex ?? '');
+      const rawOutputHash  = String(fundRes.output_hash ?? fundRes.outputHashHex ?? '').toLowerCase();
 
-      if (!txId || !preimageHex || !outputHashHex) {
-        throw new Error(`Fund HTLC returned incomplete response: ${JSON.stringify(fundRes)}`);
+      let txId, preimageHex, outputHashHex;
+      try {
+        txId         = validateTxId(rawTxId);
+        preimageHex  = validatePreimage(rawPreimage);
+        outputHashHex = validateOutputHash(rawOutputHash);
+      } catch (e) {
+        rec('T01-fund', 'FAIL', { reason: e.message });
+        throw new Error(`T01: SendShaAtomicSwap returned invalid fields — ${e.message}`);
       }
 
       // Verify preimage → hashLock round-trip
       const hashLock = crypto.createHash('sha256').update(Buffer.from(preimageHex, 'hex')).digest('hex');
 
+      // Persist preimage to private 0600 file immediately
+      savePreimage(outputHashHex, preimageHex);
+
+      // Write journal entry (no preimage)
+      const redacted = pc.redactSendResult({ transactionId: txId, outputHashHex, pre_image: preimageHex });
+      appendJournal({
+        outputHashHex: redacted.outputHashHex,
+        hashLockHex: hashLock,
+        refundHeight: null,
+        amountMicro: String(AMOUNT_MICRO),
+        fundTxId: redacted.transactionId,
+        suite: TEST_SUITE,
+        status: 'FUNDED',
+      });
+
       ok('T01 fund HTLC', {
         txId,
-        outputHashHex,
-        preimage: `${preimageHex.slice(0, 8)}…[redacted]`,
+        outputHashHex: outputHashHex.slice(0, 16) + '…',
         hashLock: hashLock.slice(0, 16) + '…',
-        amount: String(AMOUNT_MICRO) + ' μT',
+        amount: `${AMOUNT_MICRO} μT = ${formatMicro(AMOUNT_MICRO)}`,
       });
 
       rec('T01-fund', 'PASS', {
-        txId, outputHashHex, hashLockHex: hashLock,
+        txId,
+        outputHashHex,
+        hashLockHex: hashLock,
         amountMicro: String(AMOUNT_MICRO),
-        tipAtFund: tip,
+        tipAtFund: identity.nodeHeight,
       });
 
-      // ── T02: Observe OUTPUT ──────────────────────────────────────────────
+      // ── T02: Observe OUTPUT ────────────────────────────────────────────
 
       step('T02: observeOutput — wait for mined confirmation (up to 5 min)');
       process.stdout.write('  Polling');
 
-      const obs1 = await waitForConfirmation(
+      const poll2 = await pollUntil(
         companion, outputHashHex,
         { role: 'FUNDER', ownFundingTxId: txId },
-        300_000, 10_000,
+        { targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 300_000, pollMs: 10_000 },
       );
       console.log('');
 
-      if (obs1.kind !== 'OUTPUT') {
-        rec('T02-observe-after-fund', 'FAIL', { kind: obs1.kind, outputHashHex });
-        throw new Error(`Expected OUTPUT, got ${obs1.kind} after 5 min`);
+      if (!poll2.ok) {
+        rec('T02-observe-after-fund', 'FAIL', { kind: poll2.obs?.kind, reason: poll2.reason, outputHashHex });
+        throw new Error(`T02: Expected OUTPUT, got ${poll2.obs?.kind} — ${poll2.reason}`);
       }
+      const obs1 = poll2.obs;
+
+      // Update journal with refundHeight now that we have the script
+      appendJournal({
+        outputHashHex,
+        refundHeight: obs1.scriptRefundHeight ?? null,
+        status: 'FUNDED',
+        updateType: 'refundHeight',
+      });
 
       ok('T02 observe OUTPUT', {
         kind: obs1.kind,
         hashLock: obs1.hashLockHex?.slice(0, 16) + '…',
         refundHeight: obs1.scriptRefundHeight,
-        microAmount: obs1.microAmount,
         confirmations: obs1.confirmations,
         commitment: obs1.commitmentHex?.slice(0, 16) + '…',
       });
 
       // Verify hashLock matches
       if (obs1.hashLockHex !== hashLock) {
-        rec('T02-observe-after-fund', 'FAIL', {
-          expected: hashLock, actual: obs1.hashLockHex,
-        });
-        throw new Error(`hashLock mismatch: expected ${hashLock} got ${obs1.hashLockHex}`);
-      }
-      ok('T02 hashLock matches fund preimage hash', {});
-
-      // Verify minimum_value_promise
-      if (BigInt(obs1.minimumValuePromiseMicro ?? 0) > AMOUNT_MICRO) {
-        rec('T02-observe-after-fund', 'WARN', {
-          minimumValuePromiseMicro: obs1.minimumValuePromiseMicro,
-          amountMicro: String(AMOUNT_MICRO),
-        });
+        rec('T02-observe-after-fund', 'FAIL', { expected: hashLock.slice(0, 16) + '…', actual: obs1.hashLockHex?.slice(0, 16) + '…' });
+        throw new Error(`T02: hashLock mismatch`);
       }
 
       rec('T02-observe-after-fund', 'PASS', {
         kind: obs1.kind,
         hashLockHex: obs1.hashLockHex,
         scriptRefundHeight: obs1.scriptRefundHeight,
-        minimumValuePromiseMicro: obs1.minimumValuePromiseMicro,
         commitmentHex: obs1.commitmentHex,
         confirmations: obs1.confirmations,
       });
 
-      // ── T03: TariScript decode ───────────────────────────────────────────
+      // ── T03: TariScript decode ─────────────────────────────────────────
 
       step('T03: TariScript round-trip — decode HTLC script from chain');
-
-      // observeOutput already decodes the script; we just verify the fields
       if (!obs1.hashLockHex || obs1.scriptRefundHeight === undefined) {
-        rec('T03-script-decode', 'FAIL', { obs1 });
-        throw new Error('observeOutput did not return decoded script fields');
+        rec('T03-script-decode', 'FAIL', { reason: 'observeOutput did not return decoded script fields' });
+        throw new Error('T03: observeOutput did not return decoded script fields');
       }
-
       ok('T03 HTLC script decoded', {
         hashLockHex: obs1.hashLockHex.slice(0, 16) + '…',
         refundHeight: obs1.scriptRefundHeight,
@@ -465,60 +772,51 @@ async function main() {
         refundHeight: obs1.scriptRefundHeight,
       });
 
-      // ── T04: Claim HTLC ─────────────────────────────────────────────────
+      // ── T04: Claim HTLC ───────────────────────────────────────────────
 
       step('T04: ClaimShaAtomicSwapTransaction with correct preimage');
+      await requireApproval('ClaimShaAtomicSwapTransaction');
 
       const claimRes = await companion.claimShaAtomicSwap({
         outputHashHex,
-        preImageHex:  preimageHex,
+        preImageHex:   preimageHex,
         feePerGramRaw: String(FEE_PER_GRAM),
       });
 
-      const claimTxId = String(
-        claimRes.results?.transaction_id ??
-        claimRes.transaction_id ?? ''
+      const claimTxId = validateTxId(
+        String(claimRes.results?.transaction_id ?? claimRes.transaction_id ?? '')
       );
 
       ok('T04 claim submitted', { claimTxId });
       rec('T04-claim', 'PASS', { claimTxId, outputHashHex });
 
-      // ── T05: Observe SPENT ───────────────────────────────────────────────
+      // ── T05: Observe SPENT ─────────────────────────────────────────────
 
       step('T05: observeOutput — wait for SPENT by CLAIM (up to 5 min)');
       process.stdout.write('  Polling');
 
-      const obs2 = await waitForConfirmation(
+      const poll5 = await pollUntil(
         companion, outputHashHex,
         { role: 'CLAIMANT', ownSpendTxId: claimTxId },
-        300_000, 10_000,
+        { targetKind: 'SPENT', minConfirmations: 1, expectedBy: 'CLAIM', maxWaitMs: 300_000, pollMs: 10_000 },
       );
       console.log('');
 
-      if (obs2.kind !== 'SPENT') {
-        rec('T05-observe-after-claim', 'FAIL', { kind: obs2.kind });
-        throw new Error(`Expected SPENT, got ${obs2.kind}`);
+      if (!poll5.ok) {
+        rec('T05-observe-after-claim', 'FAIL', { kind: poll5.obs?.kind, by: poll5.obs?.by, reason: poll5.reason });
+        throw new Error(`T05: Expected SPENT by CLAIM — ${poll5.reason}`);
       }
-
-      ok('T05 observe SPENT', {
-        kind: obs2.kind,
-        by: obs2.by,
-        confirmations: obs2.confirmations,
+      const obs2 = poll5.obs;
+      ok('T05 observe SPENT by CLAIM', { kind: obs2.kind, by: obs2.by, confirmations: obs2.confirmations });
+      rec('T05-observe-after-claim', 'PASS', {
+        kind: obs2.kind, by: obs2.by, confirmations: obs2.confirmations,
       });
 
-      if (obs2.by !== 'CLAIM') {
-        rec('T05-observe-after-claim', 'WARN', { by: obs2.by, expected: 'CLAIM' });
-        console.error('  WARNING: spend was not attributed to CLAIM branch');
-      } else {
-        rec('T05-observe-after-claim', 'PASS', {
-          kind: obs2.kind, by: obs2.by, confirmations: obs2.confirmations,
-        });
-      }
+      appendJournal({ outputHashHex, status: 'CLAIMED', updateType: 'status-update' });
 
-      // ── T06: GetTransactionInfo ──────────────────────────────────────────
+      // ── T06: GetTransactionInfo ────────────────────────────────────────
 
       step('T06: GetTransactionInfo — verify claim tx in wallet');
-
       const txInfo = await companion.ownTransaction(claimTxId);
       ok('T06 tx info', {
         txId: claimTxId,
@@ -528,15 +826,22 @@ async function main() {
       });
       rec('T06-tx-info', 'PASS', { claimTxId, status: txInfo?.status, amount: txInfo?.amount });
 
-      // ── T07: Commitment evidence ─────────────────────────────────────────
+      // ── T07: Commitment evidence ───────────────────────────────────────
 
-      step('T07: Commitment evidence — minimum_value_promise');
-
+      step('T07: Commitment evidence — minimum_value_promise >= amountMicro');
       const promise = BigInt(obs1.minimumValuePromiseMicro ?? 0);
+      if (promise < AMOUNT_MICRO) {
+        rec('T07-commitment-evidence', 'FAIL', {
+          minimumValuePromiseMicro: String(promise),
+          amountMicro: String(AMOUNT_MICRO),
+          reason: `minimum_value_promise ${promise} μT < funded amount ${AMOUNT_MICRO} μT`,
+        });
+        throw new Error(`T07: minimum_value_promise ${promise} < amountMicro ${AMOUNT_MICRO}`);
+      }
       ok('T07 minimum_value_promise', {
-        promise: String(promise) + ' μT',
-        funded: String(AMOUNT_MICRO) + ' μT',
-        sufficient: String(promise > 0n),
+        promise: `${promise} μT`,
+        funded: `${AMOUNT_MICRO} μT`,
+        sufficient: 'YES',
       });
       rec('T07-commitment-evidence', 'PASS', {
         minimumValuePromiseMicro: String(promise),
@@ -551,246 +856,319 @@ async function main() {
 
     if (TEST_SUITE === 'errors' || TEST_SUITE === 'all') {
       step('ERROR TESTS — T08: Fund HTLC for error tests');
+      await requireApproval('SendShaAtomicSwapTransaction — error-test HTLC');
 
       const efund = await companion.sendShaAtomicSwap({
-        address: addr.oneSidedHex,
+        address: identity.oneSidedHex,
         amountMicroRaw: String(AMOUNT_MICRO),
         feePerGramRaw: String(FEE_PER_GRAM),
         rawPaymentIdHex: '',
       });
 
-      const eTxId = String(efund.transaction_id ?? '');
-      const ePreimage = String(efund.pre_image ?? '');
-      const eHash = String(efund.output_hash ?? '');
+      const eTxId     = validateTxId(String(efund.transaction_id ?? ''));
+      const ePreimage = validatePreimage(String(efund.pre_image ?? ''));
+      const eHash     = validateOutputHash(String(efund.output_hash ?? '').toLowerCase());
+      const eHashLock = crypto.createHash('sha256').update(Buffer.from(ePreimage, 'hex')).digest('hex');
+
+      savePreimage(eHash, ePreimage);
+      appendJournal({
+        outputHashHex: eHash, hashLockHex: eHashLock, refundHeight: null,
+        amountMicro: String(AMOUNT_MICRO), fundTxId: eTxId, suite: 'errors', status: 'FUNDED',
+      });
       ok('T08 fund for error tests', { txId: eTxId, outputHash: eHash.slice(0, 16) + '…' });
       rec('T08-fund-errors', 'PASS', { txId: eTxId, outputHashHex: eHash });
 
-      // Wait for it to be mined
       step('T08: Wait for error-test HTLC to be mined');
       process.stdout.write('  Polling');
-      const eObs = await waitForConfirmation(companion, eHash, { role: 'FUNDER' }, 300_000, 10_000);
+      const ePoll = await pollUntil(
+        companion, eHash, { role: 'FUNDER', ownFundingTxId: eTxId },
+        { targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 300_000, pollMs: 10_000 },
+      );
       console.log('');
-      if (eObs.kind !== 'OUTPUT') throw new Error(`Error-test output not mined: ${eObs.kind}`);
+      if (!ePoll.ok) throw new Error(`Error-test output not mined: ${ePoll.reason}`);
+      const eObs = ePoll.obs;
       ok('T08 error-test HTLC mined', { kind: eObs.kind });
 
-      // T09: Wrong preimage
+      // T09: Wrong preimage → expect INVALID_ARGUMENT (3)
       step('T09: ClaimShaAtomicSwap with WRONG preimage → expect INVALID_ARGUMENT (code 3)');
       const wrongPreimage = crypto.randomBytes(32).toString('hex');
-      let t09Result = 'FAIL';
-      try {
-        await companion.claimShaAtomicSwap({
+      const t09 = await expectGrpcCode(
+        'T09-wrong-preimage',
+        () => companion.claimShaAtomicSwap({
           outputHashHex: eHash, preImageHex: wrongPreimage, feePerGramRaw: String(FEE_PER_GRAM),
-        });
-        fail('T09 expected rejection but claim succeeded', {});
-      } catch (e) {
-        const code = e.code ?? e.details?.code;
-        if (e.code === 3 || String(e.message).includes('preimage') || String(e.message).includes('hash')) {
-          ok('T09 wrong preimage rejected', { grpcCode: e.code, message: e.message });
-          t09Result = 'PASS';
-        } else {
-          ok('T09 claim rejected (non-code-3)', { grpcCode: e.code, message: e.message });
-          t09Result = 'PASS'; // any rejection is correct behavior
-        }
-      }
-      rec('T09-wrong-preimage', t09Result, { wrongPreimage: wrongPreimage.slice(0, 8) + '…' });
+        }),
+        3,
+      );
+      ok(`T09 ${t09.result}`, { grpcCode: t09.grpcCode, reason: t09.reason ?? t09.message?.slice(0, 60) });
+      rec('T09-wrong-preimage', t09.result, { grpcCode: t09.grpcCode, reason: t09.reason });
 
-      // Claim with correct preimage first (so we can test double-claim)
+      // Claim with correct preimage to enable double-claim test
       step('T09b: Claim with correct preimage to set up double-claim test');
+      await requireApproval('ClaimShaAtomicSwapTransaction — setup for double-claim test');
       let errorClaimTxId = '';
       try {
         const cr = await companion.claimShaAtomicSwap({
           outputHashHex: eHash, preImageHex: ePreimage, feePerGramRaw: String(FEE_PER_GRAM),
         });
-        errorClaimTxId = String(cr.results?.transaction_id ?? cr.transaction_id ?? '');
+        errorClaimTxId = validateTxId(String(cr.results?.transaction_id ?? cr.transaction_id ?? ''));
         ok('T09b claimed', { txId: errorClaimTxId });
       } catch (e) {
-        console.log(`  · T09b claim: ${e.message} (may already be spent or pending)`);
+        console.log(`  · T09b claim: ${e.message} (may already be claimed or pending)`);
       }
 
-      // Wait for the spend to be mined
       if (errorClaimTxId) {
         process.stdout.write('  Polling for SPENT state');
-        const eSpent = await waitForConfirmation(companion, eHash, { role: 'CLAIMANT', ownSpendTxId: errorClaimTxId }, 300_000, 10_000);
+        const eSpentPoll = await pollUntil(
+          companion, eHash,
+          { role: 'CLAIMANT', ownSpendTxId: errorClaimTxId },
+          { targetKind: 'SPENT', minConfirmations: 1, maxWaitMs: 300_000, pollMs: 10_000 },
+        );
         console.log('');
-        ok('T09b SPENT', { kind: eSpent.kind, by: eSpent.by });
+        ok('T09b SPENT', { kind: eSpentPoll.obs?.kind, by: eSpentPoll.obs?.by });
+        appendJournal({ outputHashHex: eHash, status: 'CLAIMED', updateType: 'status-update' });
       }
 
-      // T10: Double-claim
+      // T10: Double-claim → expect FAILED_PRECONDITION (9)
       step('T10: ClaimShaAtomicSwap second time → expect FAILED_PRECONDITION (code 9)');
-      let t10Result = 'FAIL';
-      try {
-        await companion.claimShaAtomicSwap({
+      const t10 = await expectGrpcCode(
+        'T10-double-claim',
+        () => companion.claimShaAtomicSwap({
           outputHashHex: eHash, preImageHex: ePreimage, feePerGramRaw: String(FEE_PER_GRAM),
-        });
-        fail('T10 expected rejection but claim succeeded', {});
-      } catch (e) {
-        ok('T10 double-claim rejected', { grpcCode: e.code, message: e.message });
-        t10Result = 'PASS';
-      }
-      rec('T10-double-claim', t10Result, { outputHashHex: eHash });
+        }),
+        9,
+      );
+      ok(`T10 ${t10.result}`, { grpcCode: t10.grpcCode, reason: t10.reason ?? t10.message?.slice(0, 60) });
+      rec('T10-double-claim', t10.result, { grpcCode: t10.grpcCode, reason: t10.reason, outputHashHex: eHash });
 
-      // Fund a fresh HTLC for refund-before-timelock test
+      // T11: Fund fresh HTLC for pre-timelock refund test → leaves pending
       step('T11: Fund fresh HTLC for pre-timelock refund test');
+      await requireApproval('SendShaAtomicSwapTransaction — pre-timelock refund test HTLC');
+
       const rfund = await companion.sendShaAtomicSwap({
-        address: addr.oneSidedHex,
+        address: identity.oneSidedHex,
         amountMicroRaw: String(AMOUNT_MICRO),
         feePerGramRaw: String(FEE_PER_GRAM),
         rawPaymentIdHex: '',
       });
-      const rHash = String(rfund.output_hash ?? '');
+      const rTxId     = validateTxId(String(rfund.transaction_id ?? ''));
+      const rPreimage = validatePreimage(String(rfund.pre_image ?? ''));
+      const rHash     = validateOutputHash(String(rfund.output_hash ?? '').toLowerCase());
+      const rHashLock = crypto.createHash('sha256').update(Buffer.from(rPreimage, 'hex')).digest('hex');
+
+      savePreimage(rHash, rPreimage);
+      appendJournal({
+        outputHashHex: rHash, hashLockHex: rHashLock, refundHeight: null,
+        amountMicro: String(AMOUNT_MICRO), fundTxId: rTxId, suite: 'errors-refund', status: 'FUNDED',
+      });
       ok('T11 funded', { outputHash: rHash.slice(0, 16) + '…' });
 
-      // Wait for it to be mined
       process.stdout.write('  Polling');
-      const rObs = await waitForConfirmation(companion, rHash, { role: 'FUNDER' }, 300_000, 10_000);
+      const rPoll = await pollUntil(
+        companion, rHash, { role: 'FUNDER', ownFundingTxId: rTxId },
+        { targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 300_000, pollMs: 10_000 },
+      );
       console.log('');
+      if (!rPoll.ok) throw new Error(`T11: HTLC not mined — ${rPoll.reason}`);
+      const rObs = rPoll.obs;
       ok('T11 mined', { kind: rObs.kind, refundHeight: rObs.scriptRefundHeight });
 
+      appendJournal({
+        outputHashHex: rHash, refundHeight: rObs.scriptRefundHeight,
+        status: 'FUNDED', updateType: 'refundHeight',
+      });
+
       step('T11: ClaimHtlcRefundTransaction before timelock → expect FAILED_PRECONDITION (code 9)');
-      let t11Result = 'FAIL';
-      try {
-        await companion.claimHtlcRefund({
-          outputHashHex: rHash, feePerGramRaw: String(FEE_PER_GRAM),
-        });
-        fail('T11 expected rejection but refund succeeded', {});
-      } catch (e) {
-        ok('T11 pre-timelock refund rejected', {
-          grpcCode: e.code,
-          message: e.message,
-          refundHeight: rObs.scriptRefundHeight,
-          currentTip: tip,
-        });
-        t11Result = 'PASS';
-        rec('T11-pre-timelock-refund', t11Result, {
-          outputHashHex: rHash,
-          refundHeight: rObs.scriptRefundHeight,
-          tipAtTest: tip,
-          pendingRefundOutputHash: rHash,
-        });
-      }
-      if (t11Result === 'FAIL') rec('T11-pre-timelock-refund', t11Result, {});
+      const t11 = await expectGrpcCode(
+        'T11-pre-timelock-refund',
+        () => companion.claimHtlcRefund({ outputHashHex: rHash, feePerGramRaw: String(FEE_PER_GRAM) }),
+        9,
+      );
+      ok(`T11 ${t11.result}`, {
+        grpcCode: t11.grpcCode,
+        refundHeight: rObs.scriptRefundHeight,
+        reason: t11.reason ?? t11.message?.slice(0, 60),
+      });
+      rec('T11-pre-timelock-refund', t11.result, {
+        grpcCode: t11.grpcCode,
+        reason: t11.reason,
+        outputHashHex: rHash,
+        refundHeight: rObs.scriptRefundHeight,
+        tipAtTest: identity.nodeHeight,
+      });
 
       console.log('\n  ✓✓  ERROR PATH TESTS COMPLETE (T08–T11)\n');
-      console.log(`  NOTE: Pending refund HTLC: ${rHash}`);
-      console.log(`        Refund height:         ${rObs.scriptRefundHeight}`);
-      console.log(`        Run after that height: node esmeralda-htlc.mjs --submit --test=refund --observe=${rHash}\n`);
+      console.log(`  PENDING REFUND HTLC`);
+      console.log(`  outputHash:   ${rHash}`);
+      console.log(`  refundHeight: ${rObs.scriptRefundHeight}`);
+      console.log(`  Resume after block ${rObs.scriptRefundHeight}:`);
+      console.log(`  node esmeralda-htlc.mjs --submit --test=refund --observe=${rHash}\n`);
+
+      if (TEST_SUITE === 'all') {
+        rec('all-suite-pending-refund', 'PENDING_REFUND', {
+          outputHashHex: rHash,
+          refundHeight: rObs.scriptRefundHeight,
+          resumeCommand: `node esmeralda-htlc.mjs --submit --test=refund --observe=${rHash}`,
+        });
+        report.overallResult = 'QUALIFICATION_INCOMPLETE';
+        return exitCode('QUALIFICATION_INCOMPLETE');
+      }
     }
 
     // ── REFUND TEST ────────────────────────────────────────────────────────
 
     if (TEST_SUITE === 'refund') {
-      step('REFUND TEST — T12: Fund or use existing HTLC');
+      step('REFUND TEST — T12: Resume or fund HTLC');
 
       let rHash, rRefundHeight;
 
       if (OBSERVE_HASH) {
-        rHash = OBSERVE_HASH;
+        // Resume path: use existing HTLC — do NOT fund a new one
+        rHash = validateOutputHash(OBSERVE_HASH.toLowerCase());
         const rObs = await companion.observeOutput(rHash, { role: 'FUNDER' });
-        if (rObs.kind === 'ABSENT') throw new Error(`Output ${rHash.slice(0, 8)}… not found`);
+        if (rObs.kind === 'ABSENT') throw new Error(`T12: Output ${rHash.slice(0, 8)}… not found on chain`);
         if (rObs.kind === 'SPENT') {
           ok('T12 output already spent', { by: rObs.by });
-          rec('T12-refund-already-spent', 'PASS', rObs);
-          return;
+          rec('T12-refund-already-spent', 'PASS', { by: rObs.by, outputHashHex: rHash });
+          report.overallResult = 'PASS';
+          return 0;
         }
         rRefundHeight = rObs.scriptRefundHeight;
-        ok('T12 existing output', { kind: rObs.kind, refundHeight: rRefundHeight, tip });
+        ok('T12 existing output', { kind: rObs.kind, refundHeight: rRefundHeight, tip: identity.nodeHeight });
 
-        if (tip < rRefundHeight) {
+        if (identity.nodeHeight < rRefundHeight) {
+          const left = rRefundHeight - identity.nodeHeight;
           console.error(`\n  TIMELOCK NOT REACHED`);
-          console.error(`  Current tip:   ${tip}`);
+          console.error(`  Current tip:   ${identity.nodeHeight}`);
           console.error(`  Refund height: ${rRefundHeight}`);
-          console.error(`  Blocks left:   ${rRefundHeight - tip} (≈ ${Math.ceil((rRefundHeight - tip) * 2 / 60)} h on Esmeralda)`);
-          rec('T12-refund', 'TIMELOCK_NOT_REACHED', { tip, rRefundHeight });
+          console.error(`  Blocks left:   ${left} (≈ ${Math.ceil(left * 2 / 60)} h on Esmeralda)`);
+          rec('T12-refund', 'TIMELOCK_NOT_REACHED', { tip: identity.nodeHeight, refundHeight: rRefundHeight });
           report.overallResult = 'TIMELOCK_NOT_REACHED';
-          return;
+          return exitCode('TIMELOCK_NOT_REACHED');
         }
+        rec('T12-observe-existing', 'PASS', { kind: rObs.kind, outputHashHex: rHash, refundHeight: rRefundHeight });
       } else {
-        // Fund a new HTLC; warn that the full refund will take 24 h
+        // No OBSERVE_HASH: fund a new HTLC, record it, then exit — timelock requires 24 h
+        await requireApproval(`SendShaAtomicSwapTransaction — ${AMOUNT_MICRO} μT refund-test HTLC`);
+
         const rfund = await companion.sendShaAtomicSwap({
-          address: addr.oneSidedHex,
+          address: identity.oneSidedHex,
           amountMicroRaw: String(AMOUNT_MICRO),
           feePerGramRaw: String(FEE_PER_GRAM),
           rawPaymentIdHex: '',
         });
-        rHash = String(rfund.output_hash ?? '');
-        process.stdout.write('  Polling');
-        const rObs = await waitForConfirmation(companion, rHash, { role: 'FUNDER' }, 300_000, 10_000);
-        console.log('');
-        rRefundHeight = rObs.scriptRefundHeight;
-        ok('T12 funded', { outputHash: rHash.slice(0, 16) + '…', refundHeight: rRefundHeight, tip });
-        rec('T12-fund-refund', 'PASS', { outputHashHex: rHash, refundHeight: rRefundHeight });
+        const rTxId     = validateTxId(String(rfund.transaction_id ?? ''));
+        const rPreimage = validatePreimage(String(rfund.pre_image ?? ''));
+        rHash           = validateOutputHash(String(rfund.output_hash ?? '').toLowerCase());
+        const rHashLock = crypto.createHash('sha256').update(Buffer.from(rPreimage, 'hex')).digest('hex');
 
-        console.log(`\n  TIMELOCK: ${rRefundHeight - tip} blocks to wait (≈ ${Math.ceil((rRefundHeight - tip) * 2 / 60)} h)`);
+        savePreimage(rHash, rPreimage);
+        process.stdout.write('  Polling');
+        const rPoll = await pollUntil(
+          companion, rHash, { role: 'FUNDER', ownFundingTxId: rTxId },
+          { targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 300_000, pollMs: 10_000 },
+        );
+        console.log('');
+        if (!rPoll.ok) throw new Error(`T12: HTLC not mined — ${rPoll.reason}`);
+        rRefundHeight = rPoll.obs.scriptRefundHeight;
+
+        appendJournal({
+          outputHashHex: rHash, hashLockHex: rHashLock,
+          refundHeight: rRefundHeight,
+          amountMicro: String(AMOUNT_MICRO), fundTxId: rTxId, suite: 'refund', status: 'FUNDED',
+        });
+
+        const left = rRefundHeight - identity.nodeHeight;
+        ok('T12 funded', { outputHash: rHash.slice(0, 16) + '…', refundHeight: rRefundHeight });
+        rec('T12-fund-refund', 'QUALIFICATION_INCOMPLETE', { outputHashHex: rHash, refundHeight: rRefundHeight });
+        console.log(`\n  TIMELOCK: ${left} blocks to wait (≈ ${Math.ceil(left * 2 / 60)} h)`);
         console.log(`  Run refund after block ${rRefundHeight}:`);
         console.log(`  node esmeralda-htlc.mjs --submit --test=refund --observe=${rHash}\n`);
-        report.overallResult = 'TIMELOCK_PENDING';
-        return;
+        report.overallResult = 'QUALIFICATION_INCOMPLETE';
+        return exitCode('QUALIFICATION_INCOMPLETE');
       }
 
       step('T12: ClaimHtlcRefundTransaction (timelock passed)');
+      await requireApproval('ClaimHtlcRefundTransaction');
+
       const refundRes = await companion.claimHtlcRefund({
         outputHashHex: rHash, feePerGramRaw: String(FEE_PER_GRAM),
       });
-      const refundTxId = String(refundRes.results?.transaction_id ?? refundRes.transaction_id ?? '');
+      const refundTxId = validateTxId(
+        String(refundRes.results?.transaction_id ?? refundRes.transaction_id ?? '')
+      );
       ok('T12 refund submitted', { txId: refundTxId });
       rec('T12-refund', 'PASS', { txId: refundTxId, outputHashHex: rHash });
 
       step('T13: observeOutput — wait for SPENT by REFUND');
       process.stdout.write('  Polling');
-      const refObs = await waitForConfirmation(
+      const refPoll = await pollUntil(
         companion, rHash,
         { role: 'FUNDER', ownSpendTxId: refundTxId },
-        300_000, 10_000,
+        { targetKind: 'SPENT', minConfirmations: 1, expectedBy: 'REFUND', maxWaitMs: 300_000, pollMs: 10_000 },
       );
       console.log('');
 
-      if (refObs.kind !== 'SPENT') {
-        rec('T13-observe-after-refund', 'FAIL', { kind: refObs.kind });
-        throw new Error(`Expected SPENT, got ${refObs.kind}`);
+      if (!refPoll.ok) {
+        rec('T13-observe-after-refund', 'FAIL', { kind: refPoll.obs?.kind, reason: refPoll.reason });
+        throw new Error(`T13: Expected SPENT by REFUND — ${refPoll.reason}`);
       }
-
-      ok('T13 observe SPENT by REFUND', { kind: refObs.kind, by: refObs.by });
-      rec('T13-observe-after-refund', refObs.by === 'REFUND' ? 'PASS' : 'WARN', {
+      const refObs = refPoll.obs;
+      ok('T13 observe SPENT by REFUND', { kind: refObs.kind, by: refObs.by, confirmations: refObs.confirmations });
+      rec('T13-observe-after-refund', 'PASS', {
         kind: refObs.kind, by: refObs.by, confirmations: refObs.confirmations,
       });
 
+      appendJournal({ outputHashHex: rHash, status: 'REFUNDED', updateType: 'status-update' });
       console.log('\n  ✓✓  REFUND TEST COMPLETE (T12–T13)\n');
     }
 
     // ── Final summary ──────────────────────────────────────────────────────
 
-    report.overallResult = report.tests.every((t) => t.result === 'PASS' || t.result === 'WARN')
-      ? 'PASS' : 'PARTIAL';
+    const allPassed = report.tests.every((t) => ['PASS', 'WARN'].includes(t.result));
+    const anyFailed = report.tests.some((t) => ['FAIL', 'ERROR'].includes(t.result));
+    const anyInconclusive = report.tests.some((t) => ['INCONCLUSIVE', 'PENDING_REFUND'].includes(t.result));
+
+    if (anyFailed) {
+      report.overallResult = 'FAIL';
+    } else if (anyInconclusive) {
+      report.overallResult = 'QUALIFICATION_INCOMPLETE';
+    } else if (allPassed) {
+      report.overallResult = 'PASS';
+    } else {
+      report.overallResult = 'PARTIAL';
+    }
+
+    return exitCode(report.overallResult);
 
   } catch (err) {
+    if (err instanceof AbortError) {
+      fail('ABORTED', err);
+      report.overallResult = 'ABORTED';
+      report.error = err.message;
+      return exitCode('ABORTED');
+    }
     fail('FATAL', err);
     report.overallResult = 'ERROR';
     report.error = err.message;
+    return exitCode('ERROR');
   } finally {
     companion.close();
+    raw.wallet.close();
+    raw.node.close();
     report.finishedAt = new Date().toISOString();
     step('RESULT');
     console.log(`  Overall: ${report.overallResult}`);
     console.log(`  Tests run: ${report.tests.length}`);
     for (const t of report.tests) {
-      const sym = t.result === 'PASS' ? '✓' : t.result === 'WARN' ? '⚠' : '✗';
+      const sym = { PASS: '✓', WARN: '⚠', FAIL: '✗', INCONCLUSIVE: '?', PENDING_REFUND: '⏳' }[t.result] ?? '·';
       console.log(`    ${sym}  ${t.name}: ${t.result}`);
     }
     saveReport();
   }
 }
 
-// Lazy accessor for the raw unary helper inside companion (not exported but can be shimmed)
-async function importUnary(companion) {
-  // companion doesn't export unary, but we can call GetVersion via a raw stub
-  const { loadServices } = await import('../companion.mjs');
-  const grpc = (await import('@grpc/grpc-js')).default;
-  const { Wallet } = loadServices();
-  const client = new Wallet(companion._walletd ?? '127.0.0.1:18143', grpc.credentials.createInsecure());
-  const unary = (method, req, ms = 10_000) =>
-    new Promise((res, rej) =>
-      client[method](req, { deadline: Date.now() + ms }, (e, r) => e ? rej(e) : res(r)));
-  return { unary };
+// Guard: only run when this file is the entry point
+const IS_MAIN = process.argv[1] === fileURLToPath(import.meta.url);
+if (IS_MAIN) {
+  main().then((code) => process.exit(code ?? 0)).catch((e) => { console.error(e); process.exit(1); });
 }
-
-main().catch((e) => { console.error(e); process.exit(1); });

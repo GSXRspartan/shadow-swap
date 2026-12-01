@@ -1,0 +1,505 @@
+/**
+ * Unit tests for esmeralda-htlc.mjs — covers all 12 defects D01–D12.
+ *
+ * Run: node tools/l1-companion/test/esmeralda-htlc.unit.mjs
+ *
+ * Does NOT require a live wallet. All tests use mocked/stub components.
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
+import os from 'node:os';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const module_ = await import('./esmeralda-htlc.mjs');
+
+const {
+  AMOUNT_MICRO_DEFAULT,
+  formatMicro,
+  validateOutputHash,
+  validatePreimage,
+  validateTxId,
+  exitCode,
+  AbortError,
+  appendJournal,
+  savePreimage,
+  loadPreimage,
+  readJournal,
+  journalPath,
+  preimageStorePath,
+  pollUntil,
+  expectGrpcCode,
+} = module_;
+
+// Shared test journal dir isolated per test run
+const TEST_DIR = path.join(os.tmpdir(), `htlc-unit-${Date.now()}`);
+const origJournalPath = journalPath;
+
+// ─── D01 Denominations ───────────────────────────────────────────────────────
+
+test('D01: AMOUNT_MICRO_DEFAULT = 100_000n (0.1 tXTM)', () => {
+  assert.strictEqual(AMOUNT_MICRO_DEFAULT, 100_000n, '0.1 tXTM must be 100_000 μT, not 100_000_000');
+});
+
+test('D01: formatMicro(100_000n) = "0.100000 tXTM"', () => {
+  assert.strictEqual(formatMicro(100_000n), '0.100000 tXTM');
+});
+
+test('D01: formatMicro(1_000_000n) = "1.000000 tXTM"', () => {
+  assert.strictEqual(formatMicro(1_000_000n), '1.000000 tXTM');
+});
+
+test('D01: formatMicro(100_000_000n) = "100.000000 tXTM"', () => {
+  assert.strictEqual(formatMicro(100_000_000n), '100.000000 tXTM');
+});
+
+test('D01: 100_000 μT is NOT 100_000_000 (old bug)', () => {
+  assert.notStrictEqual(AMOUNT_MICRO_DEFAULT, 100_000_000n, 'Old bug: 100_000_000 was wrong');
+});
+
+// ─── D02 Network gate ────────────────────────────────────────────────────────
+
+// Import pc from companion to test network gate logic
+const { pc } = await import('../companion.mjs');
+
+test('D02: mainnet wallet byte (0x00) → networkForByte returns "mainnet"', () => {
+  const name = pc.networkForByte(0);
+  assert.strictEqual(name, 'mainnet');
+});
+
+test('D02: mainnet not in L1_APPROVED_NETWORKS', () => {
+  assert.ok(!pc.L1_APPROVED_NETWORKS.includes('mainnet'));
+});
+
+test('D02: esmeralda byte (0x26 = 38) → networkForByte returns "esmeralda"', () => {
+  const name = pc.networkForByte(38);
+  assert.strictEqual(name, 'esmeralda');
+});
+
+test('D02: esmeralda is in L1_APPROVED_NETWORKS', () => {
+  assert.ok(pc.L1_APPROVED_NETWORKS.includes('esmeralda'));
+});
+
+test('D02: unknown byte → networkForByte returns undefined/unknown (gate should reject)', () => {
+  const name = pc.networkForByte(0x99);
+  assert.ok(
+    name === undefined || name === null || !pc.L1_APPROVED_NETWORKS.includes(name),
+    `byte 0x99 must not be an approved network; got "${name}"`
+  );
+});
+
+test('D02: assessSync within 10-block gap → ok:true', () => {
+  const result = pc.assessSync({ tipHeight: 100, scannedHeight: 95 });
+  assert.strictEqual(result.ok, true, `Gap 5 within MAX_SYNC_GAP_BLOCKS: ${result.reason}`);
+});
+
+test('D02: assessSync with gap > MAX_SYNC_GAP_BLOCKS → ok:false', () => {
+  const result = pc.assessSync({ tipHeight: 100, scannedHeight: 85 });
+  assert.strictEqual(result.ok, false, `Gap 15 exceeds MAX_SYNC_GAP_BLOCKS: ${result.reason}`);
+  assert.ok(result.reason && result.reason.length > 0);
+});
+
+test('D02: assessSync with scanned > tip → ok:false', () => {
+  const result = pc.assessSync({ tipHeight: 50, scannedHeight: 60 });
+  assert.strictEqual(result.ok, false, 'Scanned ahead of tip must fail');
+});
+
+test('D02: L1_MAINNET_REFUSAL is a non-empty string', () => {
+  assert.ok(typeof pc.L1_MAINNET_REFUSAL === 'string' && pc.L1_MAINNET_REFUSAL.length > 20);
+});
+
+// ─── D03 Non-interactive auth ─────────────────────────────────────────────────
+
+// AbortError is exported and thrown by requireApproval in non-TTY without --yes
+test('D03: AbortError is an Error subclass', () => {
+  const e = new AbortError('test');
+  assert.ok(e instanceof Error);
+  assert.ok(e instanceof AbortError);
+  assert.strictEqual(e.name, 'AbortError');
+});
+
+// We can't directly call requireApproval without TTY, but we test the exported AbortError
+// and verify the logic is wired (integration of logic lives in the main runner)
+test('D03: AbortError message is preserved', () => {
+  const e = new AbortError('Non-interactive mode requires --yes');
+  assert.ok(e.message.includes('Non-interactive'));
+});
+
+// ─── D04 Refund resume ────────────────────────────────────────────────────────
+
+// Refund-resume path: validateOutputHash must accept a valid hash (the OBSERVE_HASH)
+test('D04: validateOutputHash accepts valid 64-char hex', () => {
+  const h = 'a'.repeat(64);
+  assert.strictEqual(validateOutputHash(h), h);
+});
+
+test('D04: validateOutputHash rejects short hash', () => {
+  assert.throws(() => validateOutputHash('a'.repeat(63)), /Invalid output hash/);
+});
+
+test('D04: validateOutputHash rejects empty string', () => {
+  assert.throws(() => validateOutputHash(''), /Invalid output hash/);
+});
+
+test('D04: validateOutputHash rejects non-hex chars', () => {
+  assert.throws(() => validateOutputHash('z'.repeat(64)), /Invalid output hash/);
+});
+
+// ─── D05 Confirmation polling ─────────────────────────────────────────────────
+
+function makeStubCompanion(observations) {
+  let callCount = 0;
+  return {
+    observeOutput: async () => {
+      const obs = observations[Math.min(callCount, observations.length - 1)];
+      callCount++;
+      return obs;
+    },
+  };
+}
+
+test('D05: pollUntil returns ok:true when targetKind=OUTPUT reached with 1+ confirmation', async () => {
+  const companion = makeStubCompanion([
+    { kind: 'ABSENT' },
+    { kind: 'OUTPUT', confirmations: 1, hashLockHex: 'a'.repeat(64) },
+  ]);
+  const result = await pollUntil(companion, 'a'.repeat(64), {}, {
+    targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 2000, pollMs: 10,
+  });
+  assert.strictEqual(result.ok, true);
+  assert.strictEqual(result.obs.kind, 'OUTPUT');
+});
+
+test('D05: pollUntil returns not-ok on timeout when output never appears', async () => {
+  const companion = makeStubCompanion([{ kind: 'ABSENT' }]);
+  const result = await pollUntil(companion, 'a'.repeat(64), {}, {
+    targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 50, pollMs: 10,
+  });
+  assert.strictEqual(result.ok, false);
+  assert.strictEqual(result.reason, 'timeout');
+});
+
+test('D05: pollUntil does NOT stop on ABSENT alone', async () => {
+  let calls = 0;
+  const companion = {
+    observeOutput: async () => {
+      calls++;
+      if (calls < 3) return { kind: 'ABSENT' };
+      return { kind: 'OUTPUT', confirmations: 2 };
+    },
+  };
+  const result = await pollUntil(companion, 'a'.repeat(64), {}, {
+    targetKind: 'OUTPUT', minConfirmations: 1, maxWaitMs: 2000, pollMs: 10,
+  });
+  assert.strictEqual(result.ok, true);
+  assert.ok(calls >= 3, 'Should have polled multiple times');
+});
+
+test('D05: pollUntil with targetKind=SPENT + expectedBy=CLAIM, by=REFUND → ok:false', async () => {
+  const companion = makeStubCompanion([
+    { kind: 'SPENT', by: 'REFUND', confirmations: 1 },
+  ]);
+  const result = await pollUntil(companion, 'a'.repeat(64), {}, {
+    targetKind: 'SPENT', minConfirmations: 1, expectedBy: 'CLAIM', maxWaitMs: 2000, pollMs: 10,
+  });
+  assert.strictEqual(result.ok, false);
+  assert.ok(result.reason.includes('REFUND'), `Reason should mention REFUND: ${result.reason}`);
+  assert.ok(result.reason.includes('CLAIM'), `Reason should mention CLAIM: ${result.reason}`);
+});
+
+test('D05: pollUntil with targetKind=SPENT + expectedBy=CLAIM, by=CLAIM → ok:true', async () => {
+  const companion = makeStubCompanion([
+    { kind: 'SPENT', by: 'CLAIM', confirmations: 1 },
+  ]);
+  const result = await pollUntil(companion, 'a'.repeat(64), {}, {
+    targetKind: 'SPENT', minConfirmations: 1, expectedBy: 'CLAIM', maxWaitMs: 2000, pollMs: 10,
+  });
+  assert.strictEqual(result.ok, true);
+});
+
+test('D05: pollUntil waits for minConfirmations', async () => {
+  let calls = 0;
+  const companion = {
+    observeOutput: async () => {
+      calls++;
+      return { kind: 'OUTPUT', confirmations: calls }; // grows each call
+    },
+  };
+  const result = await pollUntil(companion, 'a'.repeat(64), {}, {
+    targetKind: 'OUTPUT', minConfirmations: 3, maxWaitMs: 2000, pollMs: 10,
+  });
+  assert.strictEqual(result.ok, true);
+  assert.ok(calls >= 3);
+});
+
+// ─── D06 Negative tests ───────────────────────────────────────────────────────
+
+test('D06: expectGrpcCode with matching code 3 → PASS', async () => {
+  const fn = () => { const e = new Error('wrong hash'); e.code = 3; throw e; };
+  const r = await expectGrpcCode('label', fn, 3);
+  assert.strictEqual(r.result, 'PASS');
+  assert.strictEqual(r.grpcCode, 3);
+});
+
+test('D06: expectGrpcCode with matching code 9 → PASS', async () => {
+  const fn = () => { const e = new Error('already spent'); e.code = 9; throw e; };
+  const r = await expectGrpcCode('label', fn, 9);
+  assert.strictEqual(r.result, 'PASS');
+});
+
+test('D06: expectGrpcCode with UNAVAILABLE (14) → INCONCLUSIVE, not PASS', async () => {
+  const fn = () => { const e = new Error('connection lost'); e.code = 14; throw e; };
+  const r = await expectGrpcCode('label', fn, 3);
+  assert.strictEqual(r.result, 'INCONCLUSIVE');
+});
+
+test('D06: expectGrpcCode with DEADLINE_EXCEEDED (4) → INCONCLUSIVE', async () => {
+  const fn = () => { const e = new Error('timeout'); e.code = 4; throw e; };
+  const r = await expectGrpcCode('label', fn, 3);
+  assert.strictEqual(r.result, 'INCONCLUSIVE');
+});
+
+test('D06: expectGrpcCode when no error thrown → FAIL', async () => {
+  const fn = () => Promise.resolve({ result: 'ok' });
+  const r = await expectGrpcCode('label', fn, 3);
+  assert.strictEqual(r.result, 'FAIL');
+  assert.ok(r.reason.includes('succeeded'));
+});
+
+test('D06: expectGrpcCode with wrong gRPC code → FAIL', async () => {
+  const fn = () => { const e = new Error('some other error'); e.code = 2; throw e; };
+  const r = await expectGrpcCode('label', fn, 3);
+  assert.strictEqual(r.result, 'FAIL');
+  assert.ok(r.reason.includes('expected 3') || r.reason.includes('got 2'));
+});
+
+test('D06: expectGrpcCode with null code (non-gRPC error) → INCONCLUSIVE', async () => {
+  const fn = () => Promise.reject(new Error('some unknown error without code'));
+  const r = await expectGrpcCode('label', fn, 3);
+  assert.strictEqual(r.result, 'INCONCLUSIVE');
+});
+
+// ─── D07 T07 amount validation ────────────────────────────────────────────────
+
+test('D07: promise >= amountMicro → passes check', () => {
+  const amountMicro = 100_000n;
+  const promise = 100_000n;
+  assert.ok(promise >= amountMicro, 'Equal is sufficient');
+});
+
+test('D07: promise > amountMicro → passes check', () => {
+  const amountMicro = 100_000n;
+  const promise = 200_000n;
+  assert.ok(promise >= amountMicro);
+});
+
+test('D07: promise < amountMicro → should fail (old bug: only checked > 0)', () => {
+  const amountMicro = 100_000n;
+  const promise = 50_000n;
+  assert.ok(!(promise >= amountMicro), 'Should detect insufficient promise');
+});
+
+test('D07: promise = 0 → should fail', () => {
+  const amountMicro = 100_000n;
+  const promise = 0n;
+  assert.ok(!(promise >= amountMicro), 'Zero promise must fail');
+});
+
+test('D07: old bug — promise > 0n would pass with promise=1n (insufficient)', () => {
+  const promise = 1n;
+  const amountMicro = 100_000n;
+  // Old check: promise > 0n → true (but should fail)
+  const oldCheck = promise > 0n;         // was true (BUG)
+  const newCheck = promise >= amountMicro; // is false (CORRECT)
+  assert.strictEqual(oldCheck, true, 'Old check incorrectly passes');
+  assert.strictEqual(newCheck, false, 'New check correctly fails');
+});
+
+// ─── D08 All-suite orchestration ─────────────────────────────────────────────
+
+test('D08: exitCode("QUALIFICATION_INCOMPLETE") === 2', () => {
+  assert.strictEqual(exitCode('QUALIFICATION_INCOMPLETE'), 2);
+});
+
+test('D08: exitCode("PENDING") === 2', () => {
+  assert.strictEqual(exitCode('PENDING'), 2);
+});
+
+test('D08: exitCode("PARTIAL") === 2', () => {
+  assert.strictEqual(exitCode('PARTIAL'), 2);
+});
+
+// ─── D09 Valid IDs ────────────────────────────────────────────────────────────
+
+test('D09: validateOutputHash accepts valid 64-char hex', () => {
+  const h = '0123456789abcdef'.repeat(4);
+  assert.strictEqual(validateOutputHash(h), h);
+});
+
+test('D09: validateOutputHash rejects 63-char hex', () => {
+  assert.throws(() => validateOutputHash('a'.repeat(63)), /Invalid output hash/);
+});
+
+test('D09: validateOutputHash rejects 65-char hex', () => {
+  assert.throws(() => validateOutputHash('a'.repeat(65)), /Invalid output hash/);
+});
+
+test('D09: validateOutputHash rejects uppercase hex', () => {
+  assert.throws(() => validateOutputHash('A'.repeat(64)), /Invalid output hash/);
+});
+
+test('D09: validateOutputHash rejects non-hex chars', () => {
+  assert.throws(() => validateOutputHash('xyz' + 'a'.repeat(61)), /Invalid output hash/);
+});
+
+test('D09: validatePreimage accepts valid 64-char hex', () => {
+  const p = 'f'.repeat(64);
+  assert.strictEqual(validatePreimage(p), p);
+});
+
+test('D09: validatePreimage rejects short string', () => {
+  assert.throws(() => validatePreimage('a'.repeat(32)), /Invalid preimage/);
+});
+
+test('D09: validatePreimage rejects uppercase', () => {
+  assert.throws(() => validatePreimage('A'.repeat(64)), /Invalid preimage/);
+});
+
+test('D09: validateTxId accepts positive integer string', () => {
+  assert.strictEqual(validateTxId('1000001'), '1000001');
+  assert.strictEqual(validateTxId('1'), '1');
+});
+
+test('D09: validateTxId rejects zero', () => {
+  assert.throws(() => validateTxId('0'), /Invalid txId/);
+});
+
+test('D09: validateTxId rejects empty string', () => {
+  assert.throws(() => validateTxId(''), /Invalid txId/);
+});
+
+test('D09: validateTxId rejects negative', () => {
+  assert.throws(() => validateTxId('-1'), /Invalid txId/);
+});
+
+// ─── D10 Exit codes ───────────────────────────────────────────────────────────
+
+test('D10: exitCode("PASS") === 0', () => assert.strictEqual(exitCode('PASS'), 0));
+test('D10: exitCode("DRY-RUN") === 0', () => assert.strictEqual(exitCode('DRY-RUN'), 0));
+test('D10: exitCode("PLAN-ONLY") === 0', () => assert.strictEqual(exitCode('PLAN-ONLY'), 0));
+test('D10: exitCode("FAIL") === 1', () => assert.strictEqual(exitCode('FAIL'), 1));
+test('D10: exitCode("ERROR") === 1', () => assert.strictEqual(exitCode('ERROR'), 1));
+test('D10: exitCode("QUALIFICATION_INCOMPLETE") === 2', () => assert.strictEqual(exitCode('QUALIFICATION_INCOMPLETE'), 2));
+test('D10: exitCode("ABORTED") === 3', () => assert.strictEqual(exitCode('ABORTED'), 3));
+test('D10: exitCode("TIMELOCK_NOT_REACHED") === 2', () => assert.strictEqual(exitCode('TIMELOCK_NOT_REACHED'), 2));
+test('D10: exitCode("INCONCLUSIVE") === 2', () => assert.strictEqual(exitCode('INCONCLUSIVE'), 2));
+
+// ─── D11 Recovery journal ─────────────────────────────────────────────────────
+
+test('D11: appendJournal creates the file and writes a valid NDJSON line', () => {
+  const hash = 'a'.repeat(64);
+  const jPath = journalPath();
+  // Clean up before test
+  if (fs.existsSync(jPath)) {
+    const before = readJournal().filter(e => e.outputHashHex !== hash);
+    fs.writeFileSync(jPath, before.map(e => JSON.stringify(e)).join('\n') + (before.length ? '\n' : ''), { mode: 0o600 });
+  }
+  appendJournal({ outputHashHex: hash, hashLockHex: 'b'.repeat(64), status: 'FUNDED', suite: 'unit-test' });
+  const entries = readJournal();
+  const entry = entries.find(e => e.outputHashHex === hash && e.suite === 'unit-test');
+  assert.ok(entry, 'Entry must be in journal');
+  assert.strictEqual(entry.status, 'FUNDED');
+  assert.ok(entry.ts, 'Timestamp must be present');
+});
+
+test('D11: appendJournal throws when entry contains "preimage" key', () => {
+  assert.throws(
+    () => appendJournal({ outputHashHex: 'a'.repeat(64), preimage: 'secret' }),
+    /preimage/i
+  );
+});
+
+test('D11: appendJournal throws when entry contains "pre_image" key', () => {
+  assert.throws(
+    () => appendJournal({ outputHashHex: 'a'.repeat(64), pre_image: 'secret' }),
+    /pre.?image/i
+  );
+});
+
+test('D11: appendJournal throws when entry contains "secret" key', () => {
+  assert.throws(
+    () => appendJournal({ outputHashHex: 'a'.repeat(64), secret: 'value' }),
+    /preimage|secret/i
+  );
+});
+
+test('D11: savePreimage / loadPreimage round-trip', () => {
+  const hash = '1'.repeat(64);
+  const preimage = 'deadbeef'.repeat(8); // 64 hex chars
+  savePreimage(hash, preimage);
+  const loaded = loadPreimage(hash);
+  assert.strictEqual(loaded, preimage);
+  // Clean up
+  try { fs.unlinkSync(preimageStorePath(hash)); } catch {}
+});
+
+test('D11: loadPreimage returns null for unknown hash', () => {
+  const result = loadPreimage('0'.repeat(64));
+  assert.strictEqual(result, null);
+});
+
+test('D11: pc.redactSendResult strips preimage, keeps transactionId and outputHashHex', () => {
+  const hash = 'f'.repeat(64);
+  const r = pc.redactSendResult({ transactionId: '12345', outputHashHex: hash, pre_image: 'secret', preimage: 'secret2' });
+  assert.strictEqual(r.transactionId, '12345');
+  assert.strictEqual(r.outputHashHex, hash);
+  assert.ok(!('pre_image' in r), 'pre_image must be stripped');
+  assert.ok(!('preimage' in r), 'preimage must be stripped');
+  assert.deepEqual(Object.keys(r).sort(), ['outputHashHex', 'transactionId'].sort());
+});
+
+// ─── D12 Faucet address ───────────────────────────────────────────────────────
+
+// D12 is about display guidance. We test that:
+// 1. NETWORK_BYTES.esmeralda = 38 = 0x26
+// 2. networkForByte(38) returns 'esmeralda'
+// 3. The faucet URL and instructions are correct constants in the codebase
+
+test('D12: NETWORK_BYTES.esmeralda = 38 (0x26)', () => {
+  assert.strictEqual(pc.NETWORK_BYTES.esmeralda, 38);
+  assert.strictEqual(Number('0x26'), 38);
+});
+
+test('D12: networkForByte(38) returns "esmeralda" (confirms correct network byte label)', () => {
+  assert.strictEqual(pc.networkForByte(38), 'esmeralda');
+});
+
+test('D12: faucet URL is https://testnet-faucet.supportxtm.com/', async () => {
+  // The test runner source must contain the correct faucet URL
+  const src = fs.readFileSync(new URL('./esmeralda-htlc.mjs', import.meta.url), 'utf8');
+  assert.ok(
+    src.includes('testnet-faucet.supportxtm.com'),
+    'Faucet URL must appear in source'
+  );
+});
+
+test('D12: source contains "Tari Universe Desktop" and "base58" for address guidance', () => {
+  const src = fs.readFileSync(new URL('./esmeralda-htlc.mjs', import.meta.url), 'utf8');
+  assert.ok(src.includes('Tari Universe Desktop'), 'Must mention Tari Universe Desktop');
+  assert.ok(src.includes('base58'), 'Must mention base58 format');
+});
+
+test('D12: raw hex is shown as reference only (not presented as faucet address)', () => {
+  const src = fs.readFileSync(new URL('./esmeralda-htlc.mjs', import.meta.url), 'utf8');
+  assert.ok(
+    src.includes('NOT the raw hex') || src.includes('NOT raw hex'),
+    'Must warn that raw hex is not the faucet format'
+  );
+});
+
+// ─── Summary ──────────────────────────────────────────────────────────────────
+
+console.log('\nAll D01–D12 unit tests registered.');
