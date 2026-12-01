@@ -43,6 +43,18 @@ decisions keep their epoch slack; and an indexer may serve a cached substate for
 Not run: Esmeralda (unreachable from the environment this was written in, and no transaction was authorized), a
 multi-committee network, and the Minotari leg (see below).
 
+**Across two committees** (`localnet/run-multicommittee.sh`, 14 validators: LocalNet's committee size is 7 and the epoch
+manager forms ⌊N / 7⌋ committees, so the oracle file's shard groups alone do not split a smaller set): the same three
+scenarios pass; funding, the refund and the adaptor claim run as cross-committee transactions (prepare, foreign pledges,
+LocalAccept/AllAccept on both committees), and every member of each committee ends at the same height
+(`localnet/evidence-2026-12-01/run-multicommittee-14vn.log`, `multicommittee-transaction-placement.txt`). The
+single-committee `run-localnet.sh` stays the separate regression.
+
+**Single steps for an orchestrator** (`ootle-submarine-localnet <indexer> step …`, JSON on stdout): `new-key`,
+`new-wallet`, `spec`, `fund`, `claim-sha`, `refund`, `escrow-observe`, `escrow-state` (proof-verified), `find-spend`
+(the TARI seller's watcher), `read-witness`. `tools/submarine-localnet/cross-layer.mjs` drives the Ootle leg of the
+cross-layer swaps through them.
+
 ## Run the local network
 
 ```bash

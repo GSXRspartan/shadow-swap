@@ -5,9 +5,12 @@ but it is **not live anywhere**. It depends on one consensus property, *stealth 
 network enforces today, and on one wallet capability, creating a `KeyAndScript` output, which no upstream wallet offers.
 Fixes for both are implemented and tested against upstream's own code, privately, and have not been submitted. The
 Ootle leg is built by `tools/ootle-submarine` from upstream's crates, executed in upstream's engine, and **run on a real
-local Ootle network** (validator node + indexer from the patched tree): fund, claim, read the secret back, refusals,
-timeout, refund and restart all behave as designed. It has **not** run on Esmeralda (this environment cannot reach it,
-and no transaction was authorized), and the Minotari leg has not run on any network. In the
+local Ootle network** (one committee, and two committees of seven validators). **Cross-layer settlement has run between a
+running Minotari LocalNet and a running Ootle LocalNet** (Ootle's epochs taken from the Minotari chain), driven by this
+protocol implementation: XTM → TARI and TARI → XTM settled, an abandoned swap was refunded on both chains, a stock-wallet
+HTLC was correctly refused, and swaps resumed after an orchestrator crash and after both nodes restarted — each outcome
+confirmed on its own network (`tools/submarine-localnet`). It has **not** run on Esmeralda (this environment cannot reach
+it, and no transaction was authorized). Upstream dependencies: `docs/SUBMARINE_COMPATIBILITY_MATRIX.md`. In the
 app, submarine swaps are refused on every network (`submarineSwapAvailability` → `CONSENSUS_UNSAFE`), behind an
 experimental flag that is off by default, and never offered on mainnet. Nothing was published, no funds moved, and no
 upstream contact was made.
@@ -256,7 +259,10 @@ is as specified. **Unresolved:** a proof beyond bounded exploration at scaled pa
 | Atomicity under adversarial schedules | model (scaled, exhaustive) |
 | Decision function, transcript, journal, driver, app gate | TypeScript unit tests |
 | Ootle leg on a real local network (validator node + indexer, patched tree, configured oracle): SHA fund → claim → preimage read from the committed claim; early refund and wrong-key claim **refused by the node's mempool**; restart between funding and refund; claim after `E` refused; refund from `E`; PTLC pre-sign after verification → claim → `t` recovered from chain | **actual** network (local, single committee; `tools/ootle-submarine/localnet/`) |
-| Esmeralda; the Minotari leg on any network; a multi-committee network | **none** — Esmeralda's indexers are refused by this environment's network policy, no live transaction was authorized, and Minotari's binaries were not built here |
+| Minotari leg on a local network (stock v6.3.0-pre.6): HTLC fund/claim/refund, early refund refused, wallet and node restarts | **actual** network (`tools/submarine-localnet/l1-htlc.mjs`) |
+| **Cross-layer** (Minotari LocalNet + Ootle LocalNet, hybrid epochs), protocol client driving both parties: XTM → TARI and TARI → XTM settled; abandon → both refunds; stock wallet → tariSeller refuses, HTLC refunded; crash and node-restart recovery | **actual** networks, each outcome confirmed on its own chain (`tools/submarine-localnet/evidence-2026-12-01`) |
+| Ootle leg across **two committees** (14 validators): fund, claim, refusals, refund, PTLC; funding, refund and adaptor claim cross committees | **actual** network (`tools/ootle-submarine/localnet/evidence-2026-12-01`) |
+| Esmeralda; mainnet | **none** — Esmeralda's indexers are refused by this environment's network policy, and no public transaction was authorized |
 
 ## 8. Integration in Shadow Swap
 
@@ -296,9 +302,8 @@ LOCAL_VERIFICATION_REQUIRED, on the operator's machine (exact commands in `tools
    stealth_lock_admission`, `-p tari_ootle_wallet_crypto`, `-p tari_consensus --lib`, `-p consensus_tests`,
    `-p tari_engine --test shadow_swap_escrow`, and `cargo test --features private-lock-admission` in
    `tools/ootle-submarine` against that tree.
-2. **Localnet.** The Ootle leg is done here (`tools/ootle-submarine/localnet/run-localnet.sh`, evidence beside it).
-   Remaining: the Minotari leg on a localnet (console wallet's stock HTLC → claim with the preimage read from the
-   committed Ootle claim; timeout → both refunds), and a multi-committee Ootle localnet.
+2. **Localnet.** Done here: the Ootle leg (one and two committees), the Minotari leg, and the combined cross-layer swaps
+   (`tools/submarine-localnet/run-cross-layer.sh`). Re-run them on the operator's machine to reproduce.
 3. **Esmeralda, supervised, after explicit approval**: two operator test wallets, minimal value, every transaction
    shown and approved before it is sent, outcomes read back from two indexers (`IndexerTrust::Verify`). Without lock
    admission on Esmeralda the escrow can be held by a counterparty, so this is a mechanics check between wallets one
@@ -318,10 +323,17 @@ testers.
 review of the fix, the protocol and the code; a Minotari PTLC wallet path and the `rfc0310-ptlc` profile for privacy;
 mainnet activation of lock admission by upstream; and an explicit decision to lift the mainnet refusal in this app.
 
+**The SHA-256 lock with the stock wallet** is bound after funding: the wallet chooses the preimage when it funds the
+HTLC, so the terms are agreed with the lock unbound and `bindShaLock` binds it, once, to the hash the funded HTLC carries;
+no escrow can be built before. **The stock HTLC is not amount-verifiable** (it promises 0), so an honest tariSeller
+refuses to fund against it; settling needs the HTLC-promise wallet patch (`tools/minotari-mvp-patch`).
+
 **Observed on the local network.** An indexer's epoch can lead the validators' (a claim submitted when the indexer
 reported `E` was pinned at `E − 1` and correctly committed): deadlines are judged at the consensus pin, which is why
 the decisions keep epoch slack and an early refund is simply refused and retried. An indexer may serve a cached
-substate for up to its `substate_cache_max_serve_lag_secs`: whether the escrow is spent is decided by the validators.
+substate for up to its `substate_cache_max_serve_lag_secs`: whether the escrow is spent is decided by the validators
+(`settlementState`). A validator's epoch manager can also lead its own consensus worker by many epochs after a restart;
+a party decides on the highest epoch reported (`assessEpoch`) and submits only once consensus has caught up.
 
 ## 11. Independent review (2026-12-01) and resolutions
 

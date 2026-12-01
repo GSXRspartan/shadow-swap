@@ -35,6 +35,7 @@ export function escrowSpec(terms: SubmarineTerms, transcriptHash: string, escrow
   let claim: EscrowLeaf;
   if (terms.profile === 'sha256-stock-htlc') {
     if (terms.lock.kind !== 'sha256') throw new Error('sha256 profile requires a sha256 lock');
+    if (terms.lock.hash === '0'.repeat(64)) throw new Error('the hash lock is not bound to a funded HTLC yet');
     claim = { kind: 'sha-claim', hashHex: terms.lock.hash, claimKeyHex: terms.xtmSeller.l2Key, beforeEpoch: escrowEpoch };
   } else {
     // No deadline on the adaptor claim: t is only public once the tariSeller has taken the XTM, so a late claim is a

@@ -289,3 +289,41 @@ export function verifyPtlcClaimForPresign(agreed: AgreedPtlcClaim, tx: ClaimTran
   }
   return result(reasons);
 }
+
+// ---- what each network says, and how much of it to believe ---------------------------------------------------------
+
+/**
+ * The Ootle epoch a party decides on, from several sources (validator nodes, indexers). Measured on a local network: an
+ * indexer's epoch can lead the validators' (a claim sent when the indexer reported E was pinned at E − 1 and committed).
+ * Deadlines are judged at the consensus pin, so a party takes the HIGHEST epoch reported: a claim gated on `epoch < E`
+ * then stops early rather than late, and a refund gated on `epoch >= E` that goes out early is only refused and retried.
+ */
+export function assessEpoch(sources: readonly number[]): { readonly epoch: number; readonly spread: number } {
+  if (sources.length === 0) throw new RangeError('no epoch source');
+  const max = Math.max(...sources);
+  return { epoch: max, spread: max - Math.min(...sources) };
+}
+
+/** One network's answer about whether an output still exists. */
+export type OutputStateAnswer =
+  /** A validator of the output's shard group, from its committed state. */
+  | { readonly source: 'validator'; readonly state: 'Up' | 'Down' | 'DoesNotExist' }
+  /** An indexer; `verified` only when it checked a proof against the committee. */
+  | { readonly source: 'indexer'; readonly state: 'Up' | 'Down' | 'Unknown'; readonly verified: boolean };
+
+/**
+ * Settlement state from the answers that can be trusted for it. An indexer may serve a cached substate after it changed
+ * (measured: an escrow already refunded was still served as unspent), so an unverified indexer answer never decides
+ * that an escrow is spent or unspent; a validator's committed state or a proof-verified indexer answer does. Answers that
+ * disagree are `conflict`, which a party treats like `unknown`: it waits and asks again.
+ */
+export function settlementState(answers: readonly OutputStateAnswer[]): 'unspent' | 'spent' | 'absent' | 'unknown' | 'conflict' {
+  const trusted = answers.filter((a) => a.source === 'validator' || a.verified);
+  const states = new Set(
+    trusted.map((a) => (a.state === 'Up' ? 'unspent' : a.state === 'Down' ? 'spent' : a.state === 'DoesNotExist' ? 'absent' : 'unknown')),
+  );
+  states.delete('unknown');
+  if (states.size === 0) return 'unknown';
+  if (states.size > 1) return 'conflict';
+  return [...states][0] as 'unspent' | 'spent' | 'absent';
+}

@@ -115,7 +115,7 @@ async fn wait_for_epoch(provider: &IndexerProvider<OotleWallet>, target: u64) ->
     loop {
         let now = epoch(provider).await?;
         if now >= target {
-            println!("   epoch {now} (waited for {target})");
+            eprintln!("   epoch {now} (waited for {target})");
             return Ok(());
         }
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -169,7 +169,7 @@ async fn submit(provider: &mut IndexerProvider<OotleWallet>, tx: Transaction, la
     let id = pending.tx_id().to_string();
     let outcome = pending.watch().await.map_err(err(label))?;
     let receipt = pending.get_receipt().await.map_err(err(label))?;
-    println!("   {label}: {id} → {outcome:?} (epoch {}, fees {})", receipt.epoch, receipt.fee_receipt.total_fees_paid());
+    eprintln!("   {label}: {id} → {outcome:?} (epoch {}, fees {})", receipt.epoch, receipt.fee_receipt.total_fees_paid());
     if format!("{outcome:?}").contains("Commit") && !format!("{:?}", receipt.outcome).contains("Reject") {
         Ok(id)
     } else {
@@ -189,7 +189,7 @@ async fn verify_escrow_on_chain(provider: &IndexerProvider<OotleWallet>, escrow:
     if output.auth != escrow.authorization() {
         return Err(format!("escrow authorization on chain {:?} is not the agreed one", output.auth));
     }
-    println!("   escrow on chain: id = commitment of (transcript mask, {AMOUNT} µT), authorization = KeyAndScript(unspendable, agreed root) ✓");
+    eprintln!("   escrow on chain: id = commitment of (transcript mask, {AMOUNT} µT), authorization = KeyAndScript(unspendable, agreed root) ✓");
     Ok(())
 }
 
@@ -232,7 +232,7 @@ async fn committed_spend(url: &str, id: &str) -> Res<(Vec<u8>, Vec<TransactionSi
 }
 
 async fn sha_claim(url: &str) -> Res<()> {
-    println!("== SHA profile: fund → verify → claim with the preimage before E → TARI seller reads the preimage");
+    eprintln!("== SHA profile: fund → verify → claim with the preimage before E → TARI seller reads the preimage");
     let (mut funder, _) = connect(url, None).await?;
     let (xtm, xtm_seal, tari) = (Key::random(), Key::random(), Key::random());
     let preimage: [u8; 32] = RistrettoSecretKey::random(&mut rand::rng()).as_bytes().try_into().unwrap();
@@ -240,7 +240,7 @@ async fn sha_claim(url: &str) -> Res<()> {
     let now = epoch(&funder).await?;
     let escrow_epoch = now + 4;
     let escrow = Escrow::from_spec(sha_spec((&xtm, &tari), hash, escrow_epoch, "sha")).map_err(err("escrow"))?;
-    println!("   epoch {now}; escrow epoch E = {escrow_epoch}");
+    eprintln!("   epoch {now}; escrow epoch E = {escrow_epoch}");
     fund(&mut funder, &escrow, now + 10).await?;
     verify_escrow_on_chain(&funder, &escrow).await?;
     let claim = spend(
@@ -258,15 +258,15 @@ async fn sha_claim(url: &str) -> Res<()> {
     if Sha256::digest(&revealed).as_slice() != hash {
         return Err("the committed claim does not carry the preimage".into());
     }
-    println!("   TARI seller read the preimage from the committed claim: sha256 matches the L1 HTLC's hash ✓");
+    eprintln!("   TARI seller read the preimage from the committed claim: sha256 matches the L1 HTLC's hash ✓");
     Ok(())
 }
 
 async fn refund(url: &str, state_path: &Path, stop_after_fund: bool) -> Res<()> {
-    println!("== Refusals, timeout and refund, with a restart between funding and refund");
+    eprintln!("== Refusals, timeout and refund, with a restart between funding and refund");
     let mut state: State = match fs::read_to_string(state_path) {
         Ok(json) => {
-            println!("   resuming from {}", state_path.display());
+            eprintln!("   resuming from {}", state_path.display());
             serde_json::from_str(&json).map_err(err("state"))?
         },
         Err(_) => {
@@ -293,16 +293,16 @@ async fn refund(url: &str, state_path: &Path, stop_after_fund: bool) -> Res<()> 
     let (mut provider, _) = connect(url, Some(&state.funder)).await?;
 
     if state.funded_tx.is_none() {
-        println!("   escrow epoch E = {escrow_epoch}");
+        eprintln!("   escrow epoch E = {escrow_epoch}");
         state.funded_tx = Some(fund(&mut provider, &escrow, escrow_epoch + 10).await?);
         save(&state)?;
         if stop_after_fund {
-            println!("   stopping after funding (state saved); run the same command again to resume");
+            eprintln!("   stopping after funding (state saved); run the same command again to resume");
             return Ok(());
         }
     }
     if let Some(done) = &state.refunded_tx {
-        println!("   already refunded in {done}");
+        eprintln!("   already refunded in {done}");
         return Ok(());
     }
     verify_escrow_on_chain(&provider, &escrow).await?;
@@ -312,14 +312,14 @@ async fn refund(url: &str, state_path: &Path, stop_after_fund: bool) -> Res<()> 
         let tari = state.tari.clone();
         let early = spend(&mut provider, &escrow, EscrowSpend::Refund, escrow_epoch + 10, &tari, &tari, &[&tari], "early refund").await;
         match early {
-            Err(e) => println!("   early refund refused ✓ ({})", e.lines().next().unwrap_or("")),
+            Err(e) => eprintln!("   early refund refused ✓ ({})", e.lines().next().unwrap_or("")),
             Ok(id) => return Err(format!("an early refund committed: {id}")),
         }
         let mallory = Key::random();
         let preimage: [u8; 32] = hex::decode(&state.preimage_hex).unwrap().try_into().unwrap();
         let wrong_key = spend(&mut provider, &escrow, EscrowSpend::ShaClaim { preimage: &preimage }, escrow_epoch - 1, &mallory, &mallory, &[&mallory], "claim by another key").await;
         match wrong_key {
-            Err(e) => println!("   claim by a key other than the claimant's refused ✓ ({})", e.lines().next().unwrap_or("")),
+            Err(e) => eprintln!("   claim by a key other than the claimant's refused ✓ ({})", e.lines().next().unwrap_or("")),
             Ok(id) => return Err(format!("a claim by another key committed: {id}")),
         }
         verify_escrow_on_chain(&provider, &escrow).await?;
@@ -331,7 +331,7 @@ async fn refund(url: &str, state_path: &Path, stop_after_fund: bool) -> Res<()> 
     let preimage: [u8; 32] = hex::decode(&state.preimage_hex).unwrap().try_into().unwrap();
     let (xtm, xtm_seal) = (state.xtm_claim.clone(), state.xtm_seal.clone());
     match spend(&mut provider, &escrow, EscrowSpend::ShaClaim { preimage: &preimage }, escrow_epoch - 1, &xtm, &xtm_seal, &[&xtm], "late claim").await {
-        Err(e) => println!("   claim after E refused ✓ ({})", e.lines().next().unwrap_or("")),
+        Err(e) => eprintln!("   claim after E refused ✓ ({})", e.lines().next().unwrap_or("")),
         Ok(id) => return Err(format!("a claim after E committed: {id}")),
     }
     let tari = state.tari.clone();
@@ -340,14 +340,14 @@ async fn refund(url: &str, state_path: &Path, stop_after_fund: bool) -> Res<()> 
     // The indexer may serve a cached substate for a while, so ask the validators instead: spending the escrow again
     // must be refused because it no longer exists.
     match spend(&mut provider, &escrow, EscrowSpend::Refund, escrow_epoch + 10, &tari, &tari, &[&tari], "second refund").await {
-        Err(e) => println!("   a second refund is refused: the escrow is spent ✓ ({})", e.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
+        Err(e) => eprintln!("   a second refund is refused: the escrow is spent ✓ ({})", e.lines().next().unwrap_or("").chars().take(160).collect::<String>()),
         Ok(id) => return Err(format!("the escrow was spent twice: {id}")),
     }
     Ok(())
 }
 
 async fn ptlc(url: &str) -> Res<()> {
-    println!("== PTLC profile: fund → claim pre-signed only after it verifies → completed with t → t recovered");
+    eprintln!("== PTLC profile: fund → claim pre-signed only after it verifies → completed with t → t recovered");
     let (mut funder, _) = connect(url, None).await?;
     let (xtm, xtm_seal, tari) = (Key::random(), Key::random(), Key::random());
     let refund_epoch = epoch(&funder).await? + 20;
@@ -388,7 +388,7 @@ async fn ptlc(url: &str) -> Res<()> {
     if !reasons.is_empty() {
         return Err(format!("the pre-signer refused the claim: {reasons:?}"));
     }
-    println!("   tariSeller verified the claim exactly; pre-signing");
+    eprintln!("   tariSeller verified the claim exactly; pre-signing");
     let t = RistrettoSecretKey::random(&mut rand::rng());
     let big_t = RistrettoPublicKey::from_secret_key(&t);
     let message = build::authorization_message(&built.transaction, &xtm_seal.bytes(), &[xtm.bytes(), tari.bytes()]);
@@ -410,8 +410,157 @@ async fn ptlc(url: &str) -> Res<()> {
     if recovered != t {
         return Err("t recovered from the committed claim does not match".into());
     }
-    println!("   t recovered from the committed claim's signature ✓");
+    eprintln!("   t recovered from the committed claim's signature ✓");
     Ok(())
+}
+
+// ---- single steps, for an orchestrator that drives the protocol (JSON on stdout) -------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct WalletKeys {
+    account: Key,
+    view: Key,
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &str) -> Res<T> {
+    serde_json::from_str(&fs::read_to_string(path).map_err(err(path))?).map_err(err(path))
+}
+
+fn keypair_file(path: &str) -> Res<Key> {
+    #[derive(Deserialize)]
+    struct K {
+        secret: String,
+    }
+    Ok(Key(read_json::<K>(path)?.secret))
+}
+
+async fn step(url: &str, args: &[&str]) -> Res<serde_json::Value> {
+    match args {
+        ["new-key", out] => {
+            let key = Key::random();
+            fs::write(out, serde_json::json!({ "secret": key.0, "public": key.hex() }).to_string()).map_err(err(out))?;
+            Ok(serde_json::json!({ "public": key.hex() }))
+        },
+        ["new-wallet", out] => {
+            let keys = WalletKeys { account: Key::random(), view: Key::random() };
+            fs::write(out, serde_json::to_string(&keys).unwrap()).map_err(err(out))?;
+            Ok(serde_json::json!({ "account": keys.account.hex() }))
+        },
+        ["epoch"] => {
+            let (provider, _) = connect(url, None).await?;
+            Ok(serde_json::json!({ "indexerEpoch": epoch(&provider).await? }))
+        },
+        ["spec", spec] => {
+            let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
+            Ok(serde_json::to_value(ootle_submarine::codec::EscrowSummary::from(&escrow)).unwrap())
+        },
+        ["fund", spec, wallet, max_epoch] => {
+            let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
+            let keys: WalletKeys = read_json(wallet)?;
+            let (mut provider, _) = connect(url, Some(&(keys.account, keys.view))).await?;
+            let id = fund(&mut provider, &escrow, max_epoch.parse().map_err(err("max_epoch"))?).await?;
+            Ok(serde_json::json!({ "txId": id, "commitmentHex": hex::encode(escrow.commitment().as_bytes()) }))
+        },
+        ["claim-sha", spec, preimage, claim_key, max_epoch] => {
+            let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
+            let preimage: [u8; 32] = hex::decode(preimage).map_err(err("preimage"))?.try_into().map_err(|_| "preimage must be 32 bytes".to_string())?;
+            let claim = keypair_file(claim_key)?;
+            let (mut provider, _) = connect(url, None).await?;
+            let seal = Key::random();
+            let id = spend(&mut provider, &escrow, EscrowSpend::ShaClaim { preimage: &preimage }, max_epoch.parse().map_err(err("max_epoch"))?, &claim, &seal, &[&claim], "claim").await?;
+            Ok(serde_json::json!({ "txId": id }))
+        },
+        ["refund", spec, refund_key, max_epoch] => {
+            let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
+            let refund = keypair_file(refund_key)?;
+            let (mut provider, _) = connect(url, None).await?;
+            let id = spend(&mut provider, &escrow, EscrowSpend::Refund, max_epoch.parse().map_err(err("max_epoch"))?, &refund, &refund, &[&refund], "refund").await?;
+            Ok(serde_json::json!({ "txId": id }))
+        },
+        // The TARI seller's watcher: the transaction that spent the escrow, and the witness it revealed. Needs no
+        // cooperation from the claimant: the claim is public once committed.
+        ["find-spend", commitment_hex] => {
+            use tari_indexer_client::types::ListRecentTransactionsRequest;
+            let client = IndexerRestApiClient::connect(url).map_err(err("indexer client"))?;
+            let wanted = commitment_hex.to_lowercase();
+            // The indexer serves at most 100 per page; walk back up to 10 pages.
+            let mut entries = Vec::new();
+            let mut last_id = None;
+            for _ in 0..10 {
+                let page = client
+                    .list_recent_transactions(ListRecentTransactionsRequest { limit: Some(100), last_id, source: None })
+                    .await
+                    .map_err(err("recent transactions"))?;
+                let n = page.transactions.len();
+                last_id = page.transactions.last().map(|e| e.transaction_id);
+                entries.extend(page.transactions);
+                if n < 100 {
+                    break;
+                }
+            }
+            for entry in entries {
+                for instruction in entry.transaction.fee_instructions().iter().chain(entry.transaction.instructions()) {
+                    if let Instruction::StealthTransfer { statement, .. } = instruction {
+                        for input in &statement.inputs_statement.inputs {
+                            if hex::encode(input.commitment.as_bytes()) == wanted {
+                                let data = match &input.witness {
+                                    SpendWitness::ScriptPath { data, .. } => hex::encode(data.as_slice()),
+                                    SpendWitness::KeyPath => String::new(),
+                                };
+                                let committed = entry.summary.as_ref().map(|s| format!("{s:?}"));
+                                return Ok(serde_json::json!({ "txId": entry.transaction_id.to_string(), "witnessDataHex": data, "summary": committed }));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(serde_json::json!({ "txId": null }))
+        },
+        // The escrow as the indexer can PROVE it (include_proof): Up, Down, or not found. A cached, unproven answer is
+        // never taken for a spend.
+        ["escrow-state", spec] => {
+            use tari_indexer_client::types::GetSubstateRequest;
+            let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
+            let client = IndexerRestApiClient::connect(url).map_err(err("indexer client"))?;
+            let id: tari_engine_types::substate::SubstateId = UtxoAddress::new(TARI_TOKEN, (&escrow.commitment()).into()).into();
+            let answer = client
+                .get_substate(&id, GetSubstateRequest { version: Some(0u64.into()), local_search_only: false, include_proof: true })
+                .await;
+            Ok(match answer {
+                Ok(r) => serde_json::json!({ "state": format!("{:?}", r.state).split([' ', '(', '{']).next().unwrap_or("?"), "verified": r.verified }),
+                Err(e) => serde_json::json!({ "state": "Unknown", "error": format!("{e:?}").chars().take(200).collect::<String>() }),
+            })
+        },
+        // The escrow as committed, compared with the agreed one (the claimant checks this before it reveals).
+        ["escrow-observe", spec] => {
+            let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
+            let (provider, _) = connect(url, None).await?;
+            let address = UtxoAddress::new(TARI_TOKEN, (&escrow.commitment()).into());
+            Ok(match provider.get_substate(address).await {
+                Ok(Some(substate)) => match substate.substate_value().as_utxo().and_then(|u| u.output()) {
+                    Some(output) => {
+                        let (key, root) = match &output.auth {
+                            tari_template_lib_types::stealth::SpendAuthorization::KeyAndScript { spend_key, condition_root } => {
+                                ("KeyAndScript", (hex::encode(spend_key.as_bytes()), hex::encode(condition_root.as_slice())))
+                            },
+                            tari_template_lib_types::stealth::SpendAuthorization::Key(k) => ("Key", (hex::encode(k.as_bytes()), String::new())),
+                            tari_template_lib_types::stealth::SpendAuthorization::Script(r) => ("Script", (String::new(), hex::encode(r.as_slice()))),
+                        };
+                        serde_json::json!({ "exists": true, "authKind": key, "spendKeyHex": root.0, "conditionRootHex": root.1,
+                            "authMatches": output.auth == escrow.authorization(), "amountMicro": escrow.amount.to_string() })
+                    },
+                    None => serde_json::json!({ "exists": false }),
+                },
+                Ok(None) => serde_json::json!({ "exists": false }),
+                Err(e) => serde_json::json!({ "exists": false, "error": format!("{e:?}").chars().take(160).collect::<String>() }),
+            })
+        },
+        ["read-witness", tx_id] => {
+            let (data, _) = committed_spend(url, tx_id).await?;
+            Ok(serde_json::json!({ "witnessDataHex": hex::encode(data) }))
+        },
+        _ => Err("usage: <indexer> step new-key <out> | new-wallet <out> | epoch | spec <spec> | fund <spec> <wallet> <max_epoch> | claim-sha <spec> <preimage> <claim-key> <max_epoch> | refund <spec> <refund-key> <max_epoch> | read-witness <tx>".into()),
+    }
 }
 
 #[tokio::main]
@@ -422,6 +571,13 @@ async fn main() {
         [url, "refund", state] => refund(url, Path::new(state), false).await,
         [url, "refund", state, "--stop-after-fund"] => refund(url, Path::new(state), true).await,
         [url, "ptlc"] => ptlc(url).await,
+        [url, "step", rest @ ..] => match step(url, rest).await {
+            Ok(value) => {
+                println!("{value}");
+                return;
+            },
+            Err(e) => Err(e),
+        },
         _ => Err("usage: ootle-submarine-localnet <indexer-url> sha-claim | refund <state.json> [--stop-after-fund] | ptlc".into()),
     };
     match result {

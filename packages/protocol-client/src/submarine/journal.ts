@@ -25,7 +25,7 @@ export const SUBMARINE_RECORD_SCHEMA = 'shadow-swap/submarine-swap/v1';
 export interface SubmarineEvent {
   readonly seq: number;
   readonly at: string;
-  readonly kind: SubmarineAction | 'CREATED' | 'ABANDONED';
+  readonly kind: SubmarineAction | 'CREATED' | 'ABANDONED' | 'LOCK_BOUND';
   /** `intent` is written before the action is taken, `acknowledged` once the node or counterparty accepted it. */
   readonly phase?: 'intent' | 'acknowledged';
 }
@@ -88,10 +88,44 @@ const ROLE_ACTIONS: Readonly<Record<SwapRole, readonly SubmarineAction[]>> = {
   tariSeller: ['FUND_L2', 'SEND_PRESIG', 'BROADCAST_L1_CLAIM', 'BROADCAST_L2_REFUND'],
 };
 
+/**
+ * sha256-stock-htlc with the stock Minotari wallet: the wallet generates the preimage when it funds the HTLC, so the
+ * hash lock does not exist when the terms are agreed. The terms are agreed with this placeholder and bound, once, to the
+ * hash the funded HTLC carries (`bindShaLock`). Nothing that depends on the lock — the escrow — can be built before.
+ */
+export const UNBOUND_SHA256_LOCK = '0'.repeat(64);
+
+export function shaLockIsBound(terms: SubmarineTerms): boolean {
+  return terms.lock.kind !== 'sha256' || terms.lock.hash !== UNBOUND_SHA256_LOCK;
+}
+
+/**
+ * Binds an unbound sha256 lock to the hash the funded L1 HTLC carries, and re-derives the transcript hash. The journal
+ * and events carry over; the binding is itself an event. Refuses a lock that is already bound (it can never change).
+ */
+export async function bindShaLock(record: SubmarineSwapRecord, hashHex: string, at: string): Promise<SubmarineSwapRecord> {
+  if (record.terms.profile !== 'sha256-stock-htlc' || record.terms.lock.kind !== 'sha256') {
+    throw new SubmarineRecordError('only a sha256-stock-htlc swap binds its lock after funding');
+  }
+  if (shaLockIsBound(record.terms)) throw new SubmarineRecordError('the hash lock is already bound');
+  const hash = hashHex.toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(hash) || hash === UNBOUND_SHA256_LOCK) throw new SubmarineRecordError('not a SHA-256 hash lock');
+  const terms: SubmarineTerms = { ...record.terms, lock: { kind: 'sha256', hash } };
+  return {
+    ...record,
+    terms,
+    transcriptHash: await transcriptHash(terms),
+    events: [...record.events, { seq: record.events.length, at, kind: 'LOCK_BOUND' }],
+  };
+}
+
 /** Records the intent to take `action`. Persist the returned record, THEN take the action. */
 export function recordIntent(record: SubmarineSwapRecord, action: SubmarineAction, at: string): SubmarineSwapRecord {
   if (!ROLE_ACTIONS[record.role].includes(action)) {
     throw new SubmarineRecordError(`a ${record.role} never takes ${action}`);
+  }
+  if (!shaLockIsBound(record.terms) && action !== 'FUND_L1' && action !== 'BROADCAST_L1_REFUND') {
+    throw new SubmarineRecordError(`${action} needs the hash lock bound to the funded HTLC first`);
   }
   return {
     ...record,

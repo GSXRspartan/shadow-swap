@@ -320,6 +320,33 @@ test('the journal is write-ahead, role-checked, secret-free and tamper-evident',
   await assert.rejects(sub.parseSwapRecord(JSON.stringify(gap)), /append-only/);
 });
 
+test('sha with the stock wallet: the lock is bound once, to the funded HTLC, before any escrow exists', async () => {
+  let r = await sub.newSwapRecord(terms({ lock: { kind: 'sha256', hash: sub.UNBOUND_SHA256_LOCK } }), 'xtmSeller', 't0');
+  const before = r.transcriptHash;
+  r = sub.recordIntent(r, 'FUND_L1', 't1');
+  assert.throws(() => sub.recordIntent(r, 'BROADCAST_L2_CLAIM', 't2'), /bound/);
+  assert.throws(() => sub.escrowSpec(r.terms, r.transcriptHash, 9), /not bound/);
+  r = await sub.bindShaLock(r, hex('c'), 't2');
+  assert.notEqual(r.transcriptHash, before, 'binding the lock changes the transcript');
+  assert.equal(r.journal.l1FundingBroadcast, true, 'the journal carries over');
+  assert.equal(r.events.at(-1).kind, 'LOCK_BOUND');
+  await assert.rejects(sub.bindShaLock(r, hex('d'), 't3'), /already bound/);
+  assert.deepEqual(await sub.parseSwapRecord(sub.serializeSwapRecord(r, [])), r);
+  assert.equal(sub.escrowSpec(r.terms, r.transcriptHash, 9).leaves[0].hashHex, hex('c'));
+});
+
+test('the decision epoch is the highest reported; settlement state ignores unverified indexer answers', () => {
+  assert.deepEqual(sub.assessEpoch([8, 9]), { epoch: 9, spread: 1 });
+  assert.throws(() => sub.assessEpoch([]));
+  // The measured case: a refunded escrow still served as Up by an indexer's cache.
+  assert.equal(sub.settlementState([{ source: 'indexer', state: 'Up', verified: false }]), 'unknown');
+  assert.equal(sub.settlementState([{ source: 'indexer', state: 'Up', verified: false }, { source: 'validator', state: 'Down' }]), 'spent');
+  assert.equal(sub.settlementState([{ source: 'indexer', state: 'Down', verified: true }]), 'spent');
+  assert.equal(sub.settlementState([{ source: 'validator', state: 'Up' }]), 'unspent');
+  assert.equal(sub.settlementState([{ source: 'validator', state: 'DoesNotExist' }]), 'absent');
+  assert.equal(sub.settlementState([{ source: 'validator', state: 'Up' }, { source: 'indexer', state: 'Down', verified: true }]), 'conflict');
+});
+
 // ---- escrow verification -------------------------------------------------------------------------------------------
 
 test('only the agreed KeyAndScript escrow with the unspendable key, agreed root and full value is accepted', () => {

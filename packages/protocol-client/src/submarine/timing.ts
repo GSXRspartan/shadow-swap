@@ -170,8 +170,23 @@ export function rfcAsWrittenRefundEpoch(t: SubmarineTiming, l1LapseHeight: numbe
   return Math.floor((l1LapseHeight - t.epochLagBlocks) / t.l1BlocksPerEpoch) + 1;
 }
 
-/** Network timings for real chains. Esmeralda's L1 constants are read from its consensus constants (30 s blocks). */
-export const SUBMARINE_TIMING: Readonly<Record<'esmeralda' | 'mainnet', SubmarineTiming>> = {
+/**
+ * Network timings. Esmeralda's L1 constants are read from its consensus constants (30 s blocks). `localnet` is the
+ * qualified local pair: Minotari LocalNet (vn_epoch_length 10) and an Ootle LocalNet whose hybrid oracle takes its epochs
+ * from it (devnet base_layer_confirmations 100); the mining, commit and reaction bounds are what the local orchestrator
+ * (tools/submarine-localnet) guarantees by mining one block per round.
+ */
+export const SUBMARINE_TIMING: Readonly<Record<'esmeralda' | 'mainnet' | 'localnet', SubmarineTiming>> = {
+  localnet: {
+    l1BlocksPerEpoch: 10,
+    epochLagBlocks: 100,
+    epochStartSlackBlocks: 10,
+    l1MineDelayBlocks: 3,
+    l2CommitDelayBlocks: 5,
+    reactionBlocks: 2,
+    l1FinalityConfirmations: 3,
+    safetyMarginBlocks: 5,
+  },
   esmeralda: {
     l1BlocksPerEpoch: 80,
     epochLagBlocks: 100,
