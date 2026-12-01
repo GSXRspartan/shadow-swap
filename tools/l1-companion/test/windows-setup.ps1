@@ -141,6 +141,60 @@ function Assert-ExitCode {
     }
 }
 
+# Test-BinaryFlag — verify a flag appears in a binary's --help output.
+# Usage: Test-BinaryFlag -Exe "minotari_node.exe" -Flag "--grpc-enabled"
+function Test-BinaryFlag {
+    param(
+        [string]$Exe,
+        [string]$Flag
+    )
+    if (-not (Test-Path $Exe)) {
+        Write-Host "  SKIP flag check (binary not found): $Exe" -ForegroundColor DarkGray
+        return
+    }
+    $helpText = & $Exe --help 2>&1
+    if ($helpText -match [regex]::Escape($Flag)) {
+        Write-Host "  FLAG OK: $Flag supported by $([System.IO.Path]::GetFileName($Exe))" -ForegroundColor Green
+    } else {
+        Write-Host "  FLAG WARNING: '$Flag' not found in --help output of $([System.IO.Path]::GetFileName($Exe))" -ForegroundColor Yellow
+        Write-Host "    LOCAL_VERIFICATION_REQUIRED: confirm the correct flag for your release." -ForegroundColor Yellow
+        Write-Host "    Run: & '$Exe' --help | Select-String '$Flag'" -ForegroundColor DarkGray
+    }
+}
+
+# Step-VerifyChecksums — display SHA256 of each binary and prompt for out-of-band verification.
+function Step-VerifyChecksums {
+    Write-Step "4b. VERIFY BINARY CHECKSUMS"
+    Write-Host ""
+    Write-Host "  LOCAL_VERIFICATION_REQUIRED: Compare checksums against the official release." -ForegroundColor Yellow
+    Write-Host "  Official checksums are published in the GitHub release notes." -ForegroundColor Yellow
+    Write-Host "  Reference: https://github.com/tari-project/tari/releases" -ForegroundColor Cyan
+    Write-Host ""
+
+    $walletExe = Join-Path $MinotariBinPath "minotari_console_wallet.exe"
+    $nodeExe   = Join-Path $MinotariBinPath "minotari_node.exe"
+
+    foreach ($bin in @($walletExe, $nodeExe)) {
+        if (Test-Path $bin) {
+            if (-not $DryRun) {
+                $hash = (Get-FileHash -Algorithm SHA256 $bin).Hash
+                Write-Host "  SHA256($([System.IO.Path]::GetFileName($bin))):"
+                Write-Host "    $hash" -ForegroundColor Cyan
+                Write-Host "    LOCAL_VERIFICATION_REQUIRED: confirm this matches the GitHub release checksum." -ForegroundColor Yellow
+            } else {
+                Write-Host "  [DRY-RUN] Would compute SHA256 for: $bin" -ForegroundColor DarkGray
+            }
+        } else {
+            Write-Host "  SKIP checksum (not found): $bin" -ForegroundColor DarkGray
+        }
+    }
+    Write-Host ""
+    Write-Host "  To verify manually in PowerShell:" -ForegroundColor DarkGray
+    Write-Host "    Get-FileHash -Algorithm SHA256 '$walletExe'" -ForegroundColor DarkGray
+    Write-Host "    Get-FileHash -Algorithm SHA256 '$nodeExe'" -ForegroundColor DarkGray
+    Write-Host ""
+}
+
 # ─── Step 1: Git clone / update ───────────────────────────────────────────────
 
 function Step-GitClone {
@@ -219,6 +273,11 @@ function Step-GetMinotariBinaries {
         if (Test-Path $walletExe) {
             $v = & $walletExe --version 2>$null
             Write-Host "  minotari_console_wallet.exe: $v" -ForegroundColor Green
+            # Verify critical flags are present in this release
+            Test-BinaryFlag -Exe $walletExe -Flag "--network"
+            Test-BinaryFlag -Exe $walletExe -Flag "--grpc-enabled"
+            Test-BinaryFlag -Exe $walletExe -Flag "--grpc-port"
+            Test-BinaryFlag -Exe $walletExe -Flag "--non-interactive-mode"
         } else {
             Write-Host "  minotari_console_wallet.exe: NOT FOUND at $walletExe" -ForegroundColor Red
             Write-Host "  Please download from https://github.com/tari-project/tari/releases" -ForegroundColor Red
@@ -226,11 +285,18 @@ function Step-GetMinotariBinaries {
         if (Test-Path $nodeExe) {
             $v = & $nodeExe --version 2>$null
             Write-Host "  minotari_node.exe: $v" -ForegroundColor Green
+            # Verify critical flags are present in this release
+            Test-BinaryFlag -Exe $nodeExe -Flag "--network"
+            Test-BinaryFlag -Exe $nodeExe -Flag "--grpc-enabled"
+            Test-BinaryFlag -Exe $nodeExe -Flag "--grpc-port"
+            Test-BinaryFlag -Exe $nodeExe -Flag "--data-dir"
         } else {
             Write-Host "  minotari_node.exe: NOT FOUND at $nodeExe" -ForegroundColor Red
         }
     } else {
         Write-Host "  [DRY-RUN] Would check for binaries at $MinotariBinPath" -ForegroundColor DarkGray
+        Write-Host "  [DRY-RUN] Would verify flags: --network, --grpc-enabled, --grpc-port, --non-interactive-mode (wallet)" -ForegroundColor DarkGray
+        Write-Host "  [DRY-RUN] Would verify flags: --network, --grpc-enabled, --grpc-port, --data-dir (node)" -ForegroundColor DarkGray
     }
 }
 
@@ -381,14 +447,24 @@ function Step-RunPreflight {
 function Step-FundFaucet {
     Write-Step "9. FUND TEST WALLET FROM FAUCET"
     Write-Host ""
+    Write-Host "  HOW TO FIND YOUR TEST WALLET ADDRESS:" -ForegroundColor Cyan
+    Write-Host "  ─────────────────────────────────────────────────────────────────"
+    Write-Host "  The dry-run preflight (Step 8) printed your wallet address."
+    Write-Host "  Look in that output for lines like:" -ForegroundColor DarkGray
+    Write-Host "    'Public key / interactive address: ...' " -ForegroundColor DarkGray
+    Write-Host "    'One-sided address: ...'               " -ForegroundColor DarkGray
+    Write-Host "  LOCAL_VERIFICATION_REQUIRED: Copy the address from that dry-run output." -ForegroundColor Yellow
+    Write-Host "  Use the base58 or emoji-ID format printed — NOT raw 64-char hex bytes." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "  !! SAFETY: This test wallet is SEPARATE from any other Tari wallet." -ForegroundColor Red
+    Write-Host "     Fund ONLY this test wallet address (from the dry-run above)." -ForegroundColor Red
+    Write-Host "     Never send real XTM to this wallet." -ForegroundColor Red
+    Write-Host ""
+    Write-Host "  STEPS:" -ForegroundColor Cyan
     Write-Host "  1. Open in your browser: $FaucetUrl" -ForegroundColor Cyan
-    Write-Host "  2. Your TEST WALLET address was shown by the dry-run above." -ForegroundColor Cyan
-    Write-Host "     Look for 'interactive address' or 'one-sided address' in the dry-run output." -ForegroundColor Cyan
-    Write-Host "     (Use base58 or emoji ID format from the dry-run — NOT raw hex bytes)" -ForegroundColor Yellow
-    Write-Host "  !! Do NOT use your Tari Universe Desktop wallet address here." -ForegroundColor Red
-    Write-Host "     The faucet must fund the separate TEST wallet, not your main wallet." -ForegroundColor Red
-    Write-Host "  3. Paste your address into the faucet and request tXTM." -ForegroundColor Cyan
-    Write-Host "  4. Wait for the transaction to be confirmed (a few minutes)." -ForegroundColor Cyan
+    Write-Host "  2. Paste the test wallet address (from the dry-run above) into the faucet." -ForegroundColor Cyan
+    Write-Host "  3. Request tXTM and wait for confirmation (a few minutes)." -ForegroundColor Cyan
+    Write-Host "  4. After funding, re-run Step 8 (dry-run) and verify balance shows > 0." -ForegroundColor Cyan
     Write-Host ""
     Write-Host "  Minimum required: 0.21 tXTM (two 0.1 tXTM HTLCs + fee buffer)"
     Write-Host "  Recommended:      1.0 tXTM (allows multiple test runs)"
@@ -447,6 +523,22 @@ function Step-RunErrorTest {
 
 function Step-RunRefundResume {
     Write-Step "12. RESUME REFUND TEST (T12–T13)"
+    Write-Host ""
+    Write-Host "  TIMELOCK MATURITY CALCULATION:" -ForegroundColor Cyan
+    Write-Host "  ─────────────────────────────────────────────────────────────────"
+    Write-Host "  Esmeralda block time is approximately 2 minutes."
+    Write-Host "  The HTLC refund timelock is 720 blocks (~24 hours)."
+    Write-Host ""
+    Write-Host "  To find the current tip height, check the base node log or run:" -ForegroundColor DarkGray
+    Write-Host "    node '$RepoDir\$TestScript' --plan-only --base-node=$BaseNodeGrpc" -ForegroundColor DarkGray
+    Write-Host ""
+    Write-Host "  Maturity = (block height when HTLC was funded) + 720" -ForegroundColor Yellow
+    Write-Host "  LOCAL_VERIFICATION_REQUIRED: Record the funding block height from Step 10/11 output." -ForegroundColor Yellow
+    Write-Host "  The script printed 'mined_in_block_height: N' — your maturity block is N + 720." -ForegroundColor Yellow
+    Write-Host ""
+    Write-Host "  Example calculation:" -ForegroundColor DarkGray
+    Write-Host "    Funded at block 100000  → refund available at block 100720" -ForegroundColor DarkGray
+    Write-Host "    At ~2 min/block: 720 blocks ≈ 1440 minutes ≈ 24 hours" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  Wait: ~720 blocks ≈ ~24 hours on Esmeralda before the timelock expires."
     Write-Host "  The pending HTLC output hash was printed at the end of Step 11."
@@ -523,6 +615,7 @@ function Main {
         Step-InstallNode
         Step-InstallDeps
         Step-GetMinotariBinaries
+        Step-VerifyChecksums
         Step-CreateTestWallet
         Step-StartWalletAndNode
 
@@ -552,23 +645,45 @@ function Main {
     Write-Host "  Qualification levels (check which apply to this run):"
     Write-Host ""
     Write-Host "  [ ] [L1-SIM]  Simulated — walletd-sim, no real consensus (CI only)"
+    Write-Host "        Acceptable for unit/integration CI. NOT sufficient for production."
+    Write-Host ""
     Write-Host "  [ ] [L1-REAL] Real Esmeralda consensus — verify ALL of the following:"
+    Write-Host ""
+    Write-Host "    Binary verification (Step 4b):"
+    Write-Host "        [ ] SHA256 checksums verified against official GitHub release"
+    Write-Host "        [ ] LOCAL_VERIFICATION_REQUIRED marker acknowledged for each flag check"
+    Write-Host ""
+    Write-Host "    Network qualification (pre-transaction):"
+    Write-Host "        [ ] Network gate PASS: Esmeralda network confirmed by base node"
+    Write-Host "        [ ] Genesis hash verified (--trust-genesis= or pinned in source)"
+    Write-Host "        [ ] Peer count > 0 confirmed before any transaction"
+    Write-Host ""
+    Write-Host "    Claim path evidence (requires live blockchain confirmation):"
     Write-Host "        [ ] T01-T07 PASS: Fund → observed OUTPUT → Claim → SPENT by CLAIM"
     Write-Host "        [ ] T05 obs2.by === 'CLAIM' confirmed before CLAIMED journal entry"
-    Write-Host "        [ ] T06 mined_in_block_height > 0 confirmed"
+    Write-Host "        [ ] T06 mined_in_block_height > 0 confirmed (on-chain evidence)"
+    Write-Host "        [ ] No FUNDING_INTENT left unresolved in journal after T01-T07"
+    Write-Host ""
+    Write-Host "    Error path evidence (wallet-level rejection, NOT consensus-level):"
     Write-Host "        [ ] T08 PASS: wrong-preimage rejected (gRPC code 3)"
     Write-Host "        [ ] T09 PASS: double-preimage rejected"
     Write-Host "        [ ] T09b PASS: original claim SPENT by CLAIM before double-claim test"
     Write-Host "        [ ] T10 PASS: double-claim rejected (gRPC code 9); output state verified"
     Write-Host "        [ ] T11 PASS: pre-timelock refund rejected (gRPC code 9)"
-    Write-Host "        [ ] T12–T13 PASS: refund confirmed SPENT by REFUND (requires ~24 h)"
-    Write-Host "        [ ] Network gate PASS: esmeralda confirmed, genesis hash logged"
-    Write-Host "        [ ] No FUNDING_INTENT left unresolved in journal"
+    Write-Host ""
+    Write-Host "    Refund path evidence (requires ~24 h timelock expiry):"
+    Write-Host "        [ ] T12-T13 PASS: refund confirmed SPENT by REFUND"
+    Write-Host "        [ ] Maturity block height verified: funding_height + 720 reached"
+    Write-Host "        [ ] mined_in_block_height > 0 for refund tx (on-chain evidence)"
     Write-Host ""
     Write-Host "  [ ] [CROSS]   Cross-layer XTM<>TARI — requires separate CONSENSUS_UNSAFE lift"
+    Write-Host "        NOT covered by this script. Requires explicit operator approval."
     Write-Host ""
-    Write-Host "  LIMITATION: Wallet-level rejection tests (T08–T11) confirm walletd refused."
-    Write-Host "  Consensus-level enforcement requires on-chain evidence from a live run." -ForegroundColor Yellow
+    Write-Host "  EVIDENCE LEVELS:" -ForegroundColor Yellow
+    Write-Host "  [L1-SIM]  — simulated only; walletd-sim does not submit real transactions." -ForegroundColor Yellow
+    Write-Host "  [L1-REAL] T08-T11 — wallet-level rejection confirmed; walletd refused." -ForegroundColor Yellow
+    Write-Host "  [L1-REAL] T01-T07, T12-T13 — on-chain evidence; mined_in_block_height > 0." -ForegroundColor Yellow
+    Write-Host "  Consensus-level enforcement (T08-T11) requires separate on-chain evidence." -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  Reports saved in: $env:USERPROFILE\.shadow-swap-bridge\"
     Write-Host ""

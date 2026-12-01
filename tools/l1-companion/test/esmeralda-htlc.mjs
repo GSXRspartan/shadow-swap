@@ -99,6 +99,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { execFileSync as _execFileSync } from 'node:child_process';
 import grpc from '@grpc/grpc-js';
 
 // Pinned Esmeralda genesis block hash — verify against:
@@ -124,6 +125,21 @@ const WALLETD      = String(args.walletd ?? '127.0.0.1:18143');
 const BASE_NODE    = String(args['base-node'] ?? '127.0.0.1:18142');
 const AMOUNT_MICRO = BigInt(args['amount-micro'] ?? AMOUNT_MICRO_DEFAULT);
 const OBSERVE_HASH = args.observe ? String(args.observe) : null;
+const TRUST_GENESIS = args['trust-genesis'] ? String(args['trust-genesis']) : null;
+
+if (TRUST_GENESIS !== null && !/^[0-9a-f]{64}$/.test(TRUST_GENESIS)) {
+  console.error('  --trust-genesis must be a 64 lowercase hex character block hash');
+  process.exit(1);
+}
+
+// Module-level chain qualification state — set by runNetworkGate before any transaction RPC
+const chainQualState = {
+  qualified: false,
+  genesisHash: null,
+  genesisVerified: false,
+  peerCount: 0,
+  reason: 'Network gate not yet run',
+};
 
 const FEE_PER_GRAM = 5n;
 const FEE_BUFFER   = FEE_PER_GRAM * 200n; // generous per-tx fee estimate
@@ -135,6 +151,12 @@ const FEE_BUFFER   = FEE_PER_GRAM * 200n; // generous per-tx fee estimate
 
 export class AbortError extends Error {
   constructor(msg) { super(msg); this.name = 'AbortError'; }
+}
+
+// ─── Intent ID ───────────────────────────────────────────────────────────────
+
+export function generateIntentId() {
+  return crypto.randomBytes(8).toString('hex');
 }
 
 // ─── Denomination helper ─────────────────────────────────────────────────────
@@ -195,19 +217,31 @@ export function preimageStorePath(outputHashHex) {
 //   icacls %USERPROFILE%\.shadow-swap-bridge /inheritance:r /grant:r %USERNAME%:F
 // The preimage .bin files contain cryptographic secrets — protect them accordingly.
 
+let _aclAttempted = false;
+function ensureJournalDirAcl(dir) {
+  if (_aclAttempted || process.platform !== 'win32') return;
+  _aclAttempted = true;
+  try {
+    _execFileSync('icacls', [dir, '/inheritance:r', `/grant:r`, `${process.env.USERNAME || process.env.USER || 'user'}:F`], { stdio: 'pipe' });
+  } catch {
+    // Non-fatal — Windows ACL restriction failed; restrict manually.
+  }
+}
+
 export function appendJournal(entry) {
   pc.assertNoPreimage(entry); // throws if any key matches /pre.?image|secret|spend.?key|seed/i
   const dir = journalDir();
   fs.mkdirSync(dir, { recursive: true });
+  ensureJournalDirAcl(dir);
   const line = JSON.stringify({ ...entry, ts: new Date().toISOString() }) + '\n';
   const jPath = journalPath();
-  // appendFileSync is not atomic, but is acceptable for append-only NDJSON logging.
-  // On POSIX, 0o600 restricts to owner only. On Windows, see note above.
+  const fd = fs.openSync(jPath, 'a', 0o600);
   try {
-    fs.appendFileSync(jPath, line, { mode: 0o600 });
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-    fs.writeFileSync(jPath, line, { mode: 0o600 });
+    fs.writeSync(fd, line);
+    fs.fsyncSync(fd); // durable write
+  } finally {
+    fs.closeSync(fd);
+    try { fs.chmodSync(jPath, 0o600); } catch {}
   }
 }
 
@@ -226,10 +260,35 @@ export function loadPreimage(outputHashHex) {
 
 export function readJournal() {
   if (!fs.existsSync(journalPath())) return [];
-  return fs.readFileSync(journalPath(), 'utf8')
-    .split('\n').filter(Boolean)
-    .map((line) => { try { return JSON.parse(line); } catch { return null; } })
-    .filter(Boolean);
+  const raw = fs.readFileSync(journalPath(), 'utf8');
+  const lines = raw.split('\n').filter(Boolean);
+  const entries = [];
+  let malformedCount = 0;
+  for (const line of lines) {
+    let entry;
+    try {
+      entry = JSON.parse(line);
+    } catch (e) {
+      malformedCount++;
+      console.error(`  ⚠  Journal: malformed JSON line (${e.message}): ${line.slice(0, 80)}`);
+      continue;
+    }
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+      malformedCount++;
+      console.error(`  ⚠  Journal: entry is not an object: ${line.slice(0, 80)}`);
+      continue;
+    }
+    if (!entry.status || typeof entry.status !== 'string') {
+      malformedCount++;
+      console.error(`  ⚠  Journal: entry missing required "status" field: ${line.slice(0, 80)}`);
+      continue;
+    }
+    entries.push(entry);
+  }
+  if (malformedCount > 0) {
+    console.error(`  ⚠  Journal: ${malformedCount} malformed line(s) skipped. Review ${journalPath()}`);
+  }
+  return entries;
 }
 
 // ─── Journal helpers ──────────────────────────────────────────────────────────
@@ -238,25 +297,64 @@ export function journalEntry(base, identity) {
   return {
     ...base,
     network: identity?.networkName ?? 'unknown',
-    walletHex: identity?.interactiveHex?.slice(0, 16) ?? null,
+    walletHex: identity?.interactiveHex ?? null,
   };
 }
 
-export function writeFundingIntent(params) {
+export function writeFundingIntent(intentId, params) {
+  if (typeof intentId !== 'string' || !/^[0-9a-f]{16}$/.test(intentId)) {
+    throw new Error(`writeFundingIntent: intentId must be a 16-char hex string, got: ${intentId}`);
+  }
   pc.assertNoPreimage(params);
-  appendJournal({ ...params, status: 'FUNDING_INTENT' });
+  appendJournal({ intentId, ...params, status: 'FUNDING_INTENT' });
 }
 
 export function checkUnresolvedIntents() {
   const entries = readJournal();
-  // Find FUNDING_INTENT entries that have no subsequent FUNDED entry for the same context.
-  // Pure intents (no outputHashHex) indicate a crash before RPC returned.
   const intents = entries.filter(e => e.status === 'FUNDING_INTENT');
   if (!intents.length) return [];
-  const fundedHashes = new Set(entries.filter(e => e.status === 'FUNDED').map(e => e.outputHashHex).filter(Boolean));
-  // An intent is unresolved if it has no outputHashHex (pre-RPC crash) or its outputHashHex never got FUNDED
-  const unresolved = intents.filter(e => !e.outputHashHex || !fundedHashes.has(e.outputHashHex));
-  return unresolved;
+  // An intent is resolved only if a FUNDED entry exists with the same intentId.
+  const resolvedIntentIds = new Set(
+    entries.filter(e => e.status === 'FUNDED' && e.intentId).map(e => e.intentId)
+  );
+  return intents.filter(e => {
+    if (!e.intentId) return true; // legacy entry without intentId — always unresolved
+    return !resolvedIntentIds.has(e.intentId);
+  });
+}
+
+// ─── Exclusive execution locking ─────────────────────────────────────────────
+
+export function lockFilePath() {
+  return path.join(journalDir(), 'esmeralda-htlc.lock');
+}
+
+export function acquireLock() {
+  const dir = journalDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const lPath = lockFilePath();
+  if (fs.existsSync(lPath)) {
+    const content = fs.readFileSync(lPath, 'utf8').trim();
+    const pid = parseInt(content, 10);
+    if (!isNaN(pid) && pid !== process.pid) {
+      let pidAlive = false;
+      try { process.kill(pid, 0); pidAlive = true; } catch {}
+      if (pidAlive) {
+        throw new Error(
+          `Another instance of esmeralda-htlc.mjs is running (PID ${pid}). ` +
+          `Only one instance may run at a time to prevent duplicate funding. ` +
+          `If this is stale, delete: ${lPath}`
+        );
+      }
+      console.log(`  ·  Removing stale lock file from PID ${pid}`);
+      fs.unlinkSync(lPath);
+    }
+  }
+  fs.writeFileSync(lPath, String(process.pid), { mode: 0o600 });
+}
+
+export function releaseLock() {
+  try { fs.unlinkSync(lockFilePath()); } catch {}
 }
 
 // ─── Confirmation polling ─────────────────────────────────────────────────────
@@ -370,6 +468,21 @@ function saveReport() {
   return out;
 }
 
+// ─── Chain qualification gate ─────────────────────────────────────────────────
+
+export function requireChainQualified() {
+  if (!chainQualState.qualified) {
+    throw new Error(
+      `Transaction blocked: network chain identity not qualified. Reason: ${chainQualState.reason}\n` +
+      `To qualify:\n` +
+      `  1. Obtain the Esmeralda genesis block hash from https://github.com/tari-project/tari (genesis_block.rs)\n` +
+      `  2. Run with: --trust-genesis=<64-hex-hash> after out-of-band verification\n` +
+      `  3. OR set ESMERALDA_GENESIS_BLOCK_HASH in esmeralda-htlc.mjs to the verified hash\n` +
+      `\nDiscovered hash (unverified): ${chainQualState.genesisHash ?? '(not yet queried)'}`
+    );
+  }
+}
+
 // ─── Interactive auth ─────────────────────────────────────────────────────────
 
 async function requireApproval(label) {
@@ -377,6 +490,7 @@ async function requireApproval(label) {
     console.log(`  ·  DRY-RUN: would submit "${label}"`);
     return;
   }
+  requireChainQualified();
   if (!process.stdin.isTTY) {
     throw new AbortError(
       `Transaction submission requires interactive TTY approval. ` +
@@ -424,7 +538,7 @@ function rawStreamFirst(client, method, req, ms = 15_000) {
 
 // ─── Base node chain identity verification ────────────────────────────────────
 
-async function verifyBaseNodeChainIdentity(raw) {
+async function verifyBaseNodeChainIdentity(raw, effectiveGenesisHash) {
   // Fetch genesis block header (height 0) using ListHeaders SORTING_ASC.
   // The genesis header hash provides an authoritative network identity proof
   // independent of the wallet's address byte.
@@ -449,32 +563,24 @@ async function verifyBaseNodeChainIdentity(raw) {
     ? Buffer.from(hashBytes).toString('hex')
     : null;
 
-  if (ESMERALDA_GENESIS_BLOCK_HASH !== null) {
+  if (effectiveGenesisHash !== null) {
     if (!genesisHash) {
       throw new Error(
         `Genesis block header returned no hash field — cannot verify chain identity. ` +
         `The node may be on a different version or the proto field differs.`
       );
     }
-    if (genesisHash !== ESMERALDA_GENESIS_BLOCK_HASH) {
+    if (genesisHash !== effectiveGenesisHash) {
       throw new Error(
         `Base node genesis hash mismatch. ` +
-        `Expected (pinned): ${ESMERALDA_GENESIS_BLOCK_HASH}. ` +
+        `Expected: ${effectiveGenesisHash}. ` +
         `Got: ${genesisHash}. ` +
         `The base node is on a DIFFERENT chain than expected Esmeralda. Refusing to proceed.`
       );
     }
     console.log(`  ✓  Genesis hash verified: ${genesisHash.slice(0, 16)}…`);
-  } else {
-    console.error(`\n  ⚠  GENESIS HASH NOT PINNED — base node network identity CANNOT be independently verified.`);
-    console.error(`     This is a known limitation. Update ESMERALDA_GENESIS_BLOCK_HASH in esmeralda-htlc.mjs`);
-    console.error(`     after verifying the genesis hash against a trusted Esmeralda source.`);
-    if (genesisHash) {
-      console.error(`     Current genesis hash (unverified): ${genesisHash}`);
-    } else {
-      console.error(`     Genesis hash field unavailable in this node version.`);
-    }
   }
+  // No warning here when effectiveGenesisHash is null — handled in runNetworkGate chainQualState
 
   return { genesisHash: genesisHash ?? '(unavailable)', genesisHeight: 0 };
 }
@@ -521,13 +627,9 @@ async function runNetworkGate(companion, raw) {
   }
 
   // 2. Independent base node chain identity verification (genesis block hash)
-  const chainId = await verifyBaseNodeChainIdentity(raw);
-
-  // 3. Wallet/node cross-check: if genesis hash is pinned, we've verified the node is on Esmeralda.
-  //    If not pinned, we cannot detect wallet/node network mismatch via genesis hash alone.
-  if (ESMERALDA_GENESIS_BLOCK_HASH === null) {
-    console.error(`  ⚠  Cross-chain mismatch between wallet and base node CANNOT be detected without a pinned genesis hash.`);
-  }
+  //    Effective hash: pinned constant OR --trust-genesis CLI arg (user-verified out-of-band)
+  const effectiveGenesisHash = ESMERALDA_GENESIS_BLOCK_HASH ?? TRUST_GENESIS;
+  const chainId = await verifyBaseNodeChainIdentity(raw, effectiveGenesisHash);
 
   // 4. Get node tip height
   const nodeHeight = await companion.tipHeight();
@@ -562,21 +664,54 @@ async function runNetworkGate(companion, raw) {
     );
   }
 
+  if (numPeers === 0 && nodeHeight === 0) {
+    throw new Error('Base node has 0 peers and 0 blocks — not connected to Esmeralda');
+  }
+
+  // Set chain qualification state — must pass before any transaction RPC
+  chainQualState.genesisHash = chainId.genesisHash === '(unavailable)' ? null : chainId.genesisHash;
+  chainQualState.peerCount = numPeers;
+
   if (numPeers === 0) {
-    console.error(`\n  WARNING: Base node reports 0 connected peers.`);
-    console.error(`  The node may be isolated or still starting up.`);
-    if (nodeHeight === 0) {
-      throw new Error('Base node has 0 peers and 0 blocks — not connected to Esmeralda');
+    chainQualState.qualified = false;
+    chainQualState.reason = `Base node reports 0 peers — cannot confirm Esmeralda network connectivity`;
+    console.error(`\n  ⚠  TRANSACTION QUALIFICATION BLOCKED: 0 peers connected.`);
+    console.error(`  Dry-run allowed; live transactions blocked until peers are connected.\n`);
+  } else if (effectiveGenesisHash === null) {
+    chainQualState.qualified = false;
+    chainQualState.reason =
+      `Genesis block hash not pinned and --trust-genesis not provided. ` +
+      `Discovered hash: ${chainQualState.genesisHash ?? '(unavailable)'}. ` +
+      `Provide --trust-genesis=<hash> after out-of-band verification, or set ESMERALDA_GENESIS_BLOCK_HASH.`;
+    console.error(`\n  ⚠  TRANSACTION QUALIFICATION BLOCKED: genesis hash not verified.`);
+    console.error(`     Discovered genesis (unverified): ${chainQualState.genesisHash ?? '(unavailable)'}`);
+    if (chainQualState.genesisHash) {
+      console.error(`     To qualify: --trust-genesis=${chainQualState.genesisHash}`);
+    } else {
+      console.error(`     To qualify: --trust-genesis=<64-hex-hash>`);
     }
-    console.error(`  LIMITATION: Cannot independently verify network identity with 0 peers.`);
-    console.error(`  Proceeding with height-based evidence only. Genesis hash verification required.\n`);
+    console.error(`     Obtain the authoritative hash from: github.com/tari-project/tari genesis_block.rs\n`);
+  } else if (chainId.genesisHash !== '(unavailable)' && chainId.genesisHash !== effectiveGenesisHash) {
+    chainQualState.qualified = false;
+    chainQualState.reason = `Genesis hash mismatch — base node is NOT on the expected Esmeralda chain`;
+  } else if (!chainId.genesisHash || chainId.genesisHash === '(unavailable)') {
+    chainQualState.qualified = false;
+    chainQualState.reason = `Genesis block hash could not be retrieved from base node`;
+  } else {
+    chainQualState.qualified = true;
+    chainQualState.genesisVerified = true;
+    chainQualState.reason = `Qualified: genesis hash verified, peers connected`;
+    if (TRUST_GENESIS !== null) {
+      console.log(`  ✓  Chain qualified via --trust-genesis (user-provided out-of-band verification)`);
+    }
   }
 
   ok('Network gate PASSED', {
     network: networkName,
     networkByte: `0x${networkByte.toString(16).padStart(2, '0')}`,
     genesisHash: chainId.genesisHash.slice(0, 16) + '…',
-    genesisHashPinned: ESMERALDA_GENESIS_BLOCK_HASH !== null ? 'YES' : 'NO (limitation)',
+    genesisHashPinned: ESMERALDA_GENESIS_BLOCK_HASH !== null ? 'YES' : TRUST_GENESIS !== null ? 'via --trust-genesis' : 'NO (limitation)',
+    transactionQualified: chainQualState.qualified ? 'YES' : `NO — ${chainQualState.reason}`,
     nodeTip: nodeHeight,
     walletScanned: scannedHeight,
     syncGapBlocks: sync.gapBlocks,
@@ -640,6 +775,9 @@ async function main() {
   const companion = createCompanion({ walletAddress: WALLETD, baseNodeAddress: BASE_NODE });
   const raw = makeRawClients();
 
+  // Acquire exclusive lock before any live operations (released in finally)
+  if (!DRY_RUN) acquireLock();
+
   try {
     // ── Network qualification gate (always, even in dry-run) ───────────────
 
@@ -669,7 +807,8 @@ async function main() {
       nodeTip: identity.nodeHeight,
       walletScanned: identity.scannedHeight,
       genesisHash: identity.chainId?.genesisHash ?? '(unavailable)',
-      genesisPinned: ESMERALDA_GENESIS_BLOCK_HASH !== null,
+      genesisPinned: ESMERALDA_GENESIS_BLOCK_HASH !== null || TRUST_GENESIS !== null,
+      transactionQualified: chainQualState.qualified,
       numPeers: identity.numPeers,
     });
 
@@ -821,7 +960,8 @@ async function main() {
       step('CLAIM TEST — T01: Fund HTLC');
 
       await requireApproval(`SendShaAtomicSwapTransaction — ${AMOUNT_MICRO} μT HTLC`);
-      writeFundingIntent(journalEntry({ suite: TEST_SUITE, amountMicro: String(AMOUNT_MICRO) }, identity));
+      const intentId = generateIntentId();
+      writeFundingIntent(intentId, journalEntry({ suite: TEST_SUITE, amountMicro: String(AMOUNT_MICRO) }, identity));
 
       const fundRes = await companion.sendShaAtomicSwap({
         address:         identity.oneSidedHex,
@@ -854,6 +994,7 @@ async function main() {
       // Write journal entry (no preimage)
       const redacted = pc.redactSendResult({ transactionId: txId, outputHashHex, pre_image: preimageHex });
       appendJournal(journalEntry({
+        intentId,
         outputHashHex: redacted.outputHashHex,
         hashLockHex: hashLock,
         refundHeight: null,
@@ -1047,7 +1188,8 @@ async function main() {
     if (TEST_SUITE === 'errors' || TEST_SUITE === 'all') {
       step('ERROR TESTS — T08: Fund HTLC for error tests');
       await requireApproval('SendShaAtomicSwapTransaction — error-test HTLC');
-      writeFundingIntent(journalEntry({ suite: 'errors', amountMicro: String(AMOUNT_MICRO) }, identity));
+      const eIntentId = generateIntentId();
+      writeFundingIntent(eIntentId, journalEntry({ suite: 'errors', amountMicro: String(AMOUNT_MICRO) }, identity));
 
       const efund = await companion.sendShaAtomicSwap({
         address: identity.oneSidedHex,
@@ -1063,6 +1205,7 @@ async function main() {
 
       savePreimage(eHash, ePreimage);
       appendJournal(journalEntry({
+        intentId: eIntentId,
         outputHashHex: eHash, hashLockHex: eHashLock, refundHeight: null,
         amountMicro: String(AMOUNT_MICRO), fundTxId: eTxId, suite: 'errors', status: 'FUNDED',
       }, identity));
@@ -1159,7 +1302,8 @@ async function main() {
       step('T11: Fund fresh HTLC for pre-timelock refund test');
       await requireApproval('SendShaAtomicSwapTransaction — pre-timelock refund test HTLC');
 
-      writeFundingIntent(journalEntry({ suite: 'errors-refund', amountMicro: String(AMOUNT_MICRO) }, identity));
+      const rIntentId = generateIntentId();
+      writeFundingIntent(rIntentId, journalEntry({ suite: 'errors-refund', amountMicro: String(AMOUNT_MICRO) }, identity));
       const rfund = await companion.sendShaAtomicSwap({
         address: identity.oneSidedHex,
         amountMicroRaw: String(AMOUNT_MICRO),
@@ -1173,6 +1317,7 @@ async function main() {
 
       savePreimage(rHash, rPreimage);
       appendJournal(journalEntry({
+        intentId: rIntentId,
         outputHashHex: rHash, hashLockHex: rHashLock, refundHeight: null,
         amountMicro: String(AMOUNT_MICRO), fundTxId: rTxId, suite: 'errors-refund', status: 'FUNDED',
       }, identity));
@@ -1271,7 +1416,8 @@ async function main() {
         // No OBSERVE_HASH: fund a new HTLC, record it, then exit — timelock requires 24 h
         await requireApproval(`SendShaAtomicSwapTransaction — ${AMOUNT_MICRO} μT refund-test HTLC`);
 
-        writeFundingIntent(journalEntry({ suite: 'refund', amountMicro: String(AMOUNT_MICRO) }, identity));
+        const r12IntentId = generateIntentId();
+        writeFundingIntent(r12IntentId, journalEntry({ suite: 'refund', amountMicro: String(AMOUNT_MICRO) }, identity));
         const rfund = await companion.sendShaAtomicSwap({
           address: identity.oneSidedHex,
           amountMicroRaw: String(AMOUNT_MICRO),
@@ -1294,6 +1440,7 @@ async function main() {
         rRefundHeight = rPoll.obs.scriptRefundHeight;
 
         appendJournal(journalEntry({
+          intentId: r12IntentId,
           outputHashHex: rHash, hashLockHex: rHashLock,
           refundHeight: rRefundHeight,
           amountMicro: String(AMOUNT_MICRO), fundTxId: rTxId, suite: 'refund', status: 'FUNDED',
@@ -1374,6 +1521,7 @@ async function main() {
     report.error = err.message;
     return exitCode('ERROR');
   } finally {
+    if (!DRY_RUN) releaseLock();
     companion.close();
     raw.wallet.close();
     raw.node.close();
