@@ -53,13 +53,45 @@
     Minotari:   https://github.com/tari-project/tari/releases
 #>
 
+# IMPORTANT — CLI FLAG NOTICE (D1)
+# The flag names and default values used in this script were verified against
+# a specific release of the Minotari suite. Flag names and paths can change
+# between releases. Before running, verify every flag below with:
+#   & "$MinotariBinPath\minotari_console_wallet.exe" --help
+#   & "$MinotariBinPath\minotari_node.exe" --help
+# If a flag is unrecognised, check the release notes and update accordingly.
+# This script is NOT a substitute for reading the official release documentation.
+
 [CmdletBinding()]
 param(
     [switch]$DryRun,
-    [string]$MinotariBinPath = "$env:USERPROFILE\.shadow-swap-test-wallet\bin",
-    [string]$RepoDir         = "$env:USERPROFILE\shadow-swap",
-    [string]$WalletDataDir   = "$env:USERPROFILE\.shadow-swap-test-wallet"
+    # D6: Selective phase dispatch. 'all' runs every step; others run only the named phase.
+    [ValidateSet('all','setup','preflight','claim','errors','refund')]
+    [string]$Phase            = 'all',
+    [string]$MinotariBinPath  = "$env:USERPROFILE\.shadow-swap-test-wallet\bin",
+    [string]$RepoDir          = "$env:USERPROFILE\shadow-swap",
+    [string]$WalletDataDir    = "$env:USERPROFILE\.shadow-swap-test-wallet",
+    # D8: Use an alternate drive (e.g. 'D:') for large wallet/node data storage.
+    [string]$DataDrive        = '',
+    # D2: Exact Minotari release tag to download (e.g. 'v1.7.0-esmeralda.0').
+    # Leave empty to use whatever is already in $MinotariBinPath.
+    [string]$MinotariReleaseTag = '',
+    # D3: Directory for isolated wallet/node log files.
+    [string]$LogDir           = ''
 )
+
+# Apply $DataDrive override to derived path defaults if set (D8)
+if ($DataDrive -ne '') {
+    $drive = $DataDrive.TrimEnd('\').TrimEnd(':') + ':'
+    if ($WalletDataDir -eq "$env:USERPROFILE\.shadow-swap-test-wallet") {
+        $WalletDataDir   = "$drive\.shadow-swap-test-wallet"
+    }
+    if ($MinotariBinPath -eq "$env:USERPROFILE\.shadow-swap-test-wallet\bin") {
+        $MinotariBinPath = "$drive\.shadow-swap-test-wallet\bin"
+    }
+}
+# Default $LogDir to WalletDataDir\logs (D3)
+if ($LogDir -eq '') { $LogDir = Join-Path $WalletDataDir "logs" }
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -101,6 +133,14 @@ function Assert-NodeVersion {
     Write-Host "  Node.js: $nodeVer" -ForegroundColor Green
 }
 
+# D5: Assert-ExitCode — call after every external command that must succeed.
+function Assert-ExitCode {
+    param([string]$Label)
+    if ($LASTEXITCODE -ne 0) {
+        throw "Command failed (exit $LASTEXITCODE): $Label"
+    }
+}
+
 # ─── Step 1: Git clone / update ───────────────────────────────────────────────
 
 function Step-GitClone {
@@ -112,12 +152,16 @@ function Step-GitClone {
     if (Test-Path "$RepoDir\.git") {
         Invoke-Step "Fetch branch $RepoBranch" {
             git -C $RepoDir fetch origin $RepoBranch
+            Assert-ExitCode 'git fetch'
             git -C $RepoDir checkout $RepoBranch
+            Assert-ExitCode 'git checkout'
             git -C $RepoDir pull --ff-only origin $RepoBranch
+            Assert-ExitCode 'git pull'
         }
     } else {
         Invoke-Step "Clone repository" {
             git clone --branch $RepoBranch $RepoUrl $RepoDir
+            Assert-ExitCode 'git clone'
         }
     }
     Write-Host "  Repository ready at: $RepoDir" -ForegroundColor Green
@@ -139,7 +183,7 @@ function Step-InstallDeps {
     Write-Host "  Installing pinned npm dependencies (this may take a few minutes)..."
     Invoke-Step "npm install in $RepoDir" {
         Push-Location $RepoDir
-        try { npm install } finally { Pop-Location }
+        try { npm install; Assert-ExitCode 'npm install' } finally { Pop-Location }
     }
     Write-Host "  Dependencies installed." -ForegroundColor Green
 }
@@ -153,10 +197,18 @@ function Step-GetMinotariBinaries {
     Write-Host ""
     Write-Host "  MANUAL DOWNLOAD REQUIRED:" -ForegroundColor Yellow
     Write-Host "  1. Open in your browser: https://github.com/tari-project/tari/releases"
-    Write-Host "  2. Find the latest release for 'esmeralda' network (pre-release tag)"
+    if ($MinotariReleaseTag -ne '') {
+        Write-Host "  2. Download release tag: $MinotariReleaseTag" -ForegroundColor Cyan
+        Write-Host "     (Verify this tag is still current — check the releases page above.)"
+    } else {
+        Write-Host "  2. Find the latest release for 'esmeralda' network (pre-release tag)"
+        Write-Host "     TIP: Pass -MinotariReleaseTag 'v1.x.y-esmeralda.z' to pin a specific release."
+    }
     Write-Host "  3. Download the Windows x64 archive (tari_suite-*.exe or .zip)"
     Write-Host "  4. Extract to: $MinotariBinPath"
     Write-Host "  5. Verify: minotari_console_wallet.exe and minotari_node.exe are present"
+    Write-Host ""
+    Write-Host "  CLI FLAG NOTICE: Verify all flags used by this script with --help on your release."
     Write-Host ""
     Write-Host "  Checking for existing binaries at: $MinotariBinPath"
 
@@ -251,6 +303,13 @@ function Step-StartWalletAndNode {
     $walletExe   = Join-Path $MinotariBinPath "minotari_console_wallet.exe"
     $walletDbDir = Join-Path $WalletDataDir "wallet"
     $walletDb    = Join-Path $walletDbDir "wallet.db"
+    $nodeLogFile   = Join-Path $LogDir "minotari_node.log"
+    $walletLogFile = Join-Path $LogDir "minotari_wallet.log"
+
+    # Ensure log directory exists
+    if (-not $DryRun) {
+        New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+    }
 
     Write-Host ""
     Write-Host "  & '$nodeExe' ``" -ForegroundColor White
@@ -258,7 +317,8 @@ function Step-StartWalletAndNode {
     Write-Host "      --data-dir '$nodeDataDir' ``" -ForegroundColor White
     Write-Host "      --grpc-enabled ``" -ForegroundColor White
     Write-Host "      --grpc-port 18142 ``" -ForegroundColor White
-    Write-Host "      --grpc-address /ip4/127.0.0.1/tcp/18142" -ForegroundColor White
+    Write-Host "      --grpc-address /ip4/127.0.0.1/tcp/18142 ``" -ForegroundColor White
+    Write-Host "      2>&1 | Tee-Object '$nodeLogFile'" -ForegroundColor White
     Write-Host ""
     Write-Host "  === WINDOW 2: Wallet ===" -ForegroundColor Cyan
     Write-Host ""
@@ -267,7 +327,10 @@ function Step-StartWalletAndNode {
     Write-Host "      --wallet-db-file '$walletDb' ``" -ForegroundColor White
     Write-Host "      --grpc-enabled ``" -ForegroundColor White
     Write-Host "      --grpc-port 18143 ``" -ForegroundColor White
-    Write-Host "      --grpc-address /ip4/127.0.0.1/tcp/18143" -ForegroundColor White
+    Write-Host "      --grpc-address /ip4/127.0.0.1/tcp/18143 ``" -ForegroundColor White
+    Write-Host "      2>&1 | Tee-Object '$walletLogFile'" -ForegroundColor White
+    Write-Host ""
+    Write-Host "  Logs written to: $LogDir" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  Wait for both to show 'Listening on 127.0.0.1' before proceeding." -ForegroundColor Yellow
     Write-Host "  Wait for the base node to sync to the tip (this may take 30+ minutes)." -ForegroundColor Yellow
@@ -276,6 +339,7 @@ function Step-StartWalletAndNode {
     Write-Host "   - gRPC is bound to 127.0.0.1 (loopback only) — not exposed on the network"
     Write-Host "   - '--network esmeralda' ensures only Esmeralda data is used"
     Write-Host "   - Data dir is SEPARATE from Tari Universe Desktop"
+    Write-Host "   - Verify these flags match your release: minotari_node.exe --help"
 }
 
 # ─── Step 7: Verify prerequisites ─────────────────────────────────────────────
@@ -318,9 +382,11 @@ function Step-FundFaucet {
     Write-Step "9. FUND TEST WALLET FROM FAUCET"
     Write-Host ""
     Write-Host "  1. Open in your browser: $FaucetUrl" -ForegroundColor Cyan
-    Write-Host "  2. Your wallet address is shown by the dry-run above." -ForegroundColor Cyan
-    Write-Host "     Copy it from: Tari Universe Desktop → Receive → copy address string" -ForegroundColor Cyan
-    Write-Host "     (Use the base58 or emoji ID format — NOT the raw hex bytes)" -ForegroundColor Yellow
+    Write-Host "  2. Your TEST WALLET address was shown by the dry-run above." -ForegroundColor Cyan
+    Write-Host "     Look for 'interactive address' or 'one-sided address' in the dry-run output." -ForegroundColor Cyan
+    Write-Host "     (Use base58 or emoji ID format from the dry-run — NOT raw hex bytes)" -ForegroundColor Yellow
+    Write-Host "  !! Do NOT use your Tari Universe Desktop wallet address here." -ForegroundColor Red
+    Write-Host "     The faucet must fund the separate TEST wallet, not your main wallet." -ForegroundColor Red
     Write-Host "  3. Paste your address into the faucet and request tXTM." -ForegroundColor Cyan
     Write-Host "  4. Wait for the transaction to be confirmed (a few minutes)." -ForegroundColor Cyan
     Write-Host ""
@@ -394,7 +460,12 @@ function Step-RunRefundResume {
     Write-Host "  Replace <outputHashHex> with the 64-character hash from Step 11."
     Write-Host ""
 
-    $observeHash = Read-Host "  Enter the outputHashHex from Step 11 (or press Enter to skip)"
+    $observeHash = ''
+    if (-not $DryRun) {
+        $observeHash = Read-Host "  Enter the outputHashHex from Step 11 (or press Enter to skip)"
+    } else {
+        Write-Host "  [DRY-RUN] Would prompt for outputHashHex — skipping Read-Host." -ForegroundColor DarkGray
+    }
     if ($observeHash -and $observeHash.Length -eq 64) {
         $cmd = "node '$RepoDir\$TestScript' --submit --test=refund --observe=$observeHash --walletd=$WalletGrpc --base-node=$BaseNodeGrpc"
         Write-Host ""
@@ -430,45 +501,76 @@ function Main {
         Write-Host "  MODE: DRY-RUN — commands will be printed but not executed." -ForegroundColor Yellow
     }
 
+    Write-Host "  Phase:            $Phase"
     Write-Host "  Repo dir:         $RepoDir"
     Write-Host "  Wallet data dir:  $WalletDataDir"
     Write-Host "  Minotari bin dir: $MinotariBinPath"
+    Write-Host "  Log dir:          $LogDir"
     Write-Host "  Wallet gRPC:      $WalletGrpc"
     Write-Host "  Base node gRPC:   $BaseNodeGrpc"
+    if ($MinotariReleaseTag -ne '') { Write-Host "  Release tag:      $MinotariReleaseTag" }
     Write-Host ""
 
-    Step-GitClone
-    Step-InstallNode
-    Step-InstallDeps
-    Step-GetMinotariBinaries
-    Step-CreateTestWallet
-    Step-StartWalletAndNode
+    # D6: Selective phase dispatch
+    $runSetup    = $Phase -in @('all','setup')
+    $runPreflight= $Phase -in @('all','preflight')
+    $runClaim    = $Phase -in @('all','claim')
+    $runErrors   = $Phase -in @('all','errors')
+    $runRefund   = $Phase -in @('all','refund')
 
+    if ($runSetup) {
+        Step-GitClone
+        Step-InstallNode
+        Step-InstallDeps
+        Step-GetMinotariBinaries
+        Step-CreateTestWallet
+        Step-StartWalletAndNode
+
+        Write-Host ""
+        Write-Host "  === MANUAL STEP REQUIRED ===" -ForegroundColor Yellow
+        Write-Host "  Start the wallet and base node in separate windows (see Step 6 above)." -ForegroundColor Yellow
+        Write-Host "  Wait for both to sync before continuing." -ForegroundColor Yellow
+        Write-Host "  Press Enter when ready..."
+        if (-not $DryRun) { $null = Read-Host }
+    }
+
+    if ($runPreflight) {
+        Step-VerifyPrerequisites
+        Step-RunPreflight
+        Step-FundFaucet
+    }
+    if ($runClaim)  { Step-RunClaimTest  }
+    if ($runErrors) { Step-RunErrorTest  }
+    if ($runRefund) { Step-RunRefundResume }
+
+    # D7: Qualification checklist instead of COMPLETE banner
     Write-Host ""
-    Write-Host "  === MANUAL STEP REQUIRED ===" -ForegroundColor Yellow
-    Write-Host "  Start the wallet and base node in separate windows (see Step 6 above)." -ForegroundColor Yellow
-    Write-Host "  Wait for both to sync before continuing." -ForegroundColor Yellow
-    Write-Host "  Press Enter when ready..."
-    if (-not $DryRun) { $null = Read-Host }
-
-    Step-VerifyPrerequisites
-    Step-RunPreflight
-    Step-FundFaucet
-    Step-RunClaimTest
-    Step-RunErrorTest
-    Step-RunRefundResume
-
+    Write-Host ("=" * 70) -ForegroundColor Cyan
+    Write-Host "  Shadow Swap — Esmeralda L1 HTLC Qualification Checklist" -ForegroundColor Cyan
+    Write-Host ("=" * 70) -ForegroundColor Cyan
     Write-Host ""
-    Write-Host ("=" * 70) -ForegroundColor Green
-    Write-Host "  Shadow Swap Esmeralda L1 HTLC Qualification — COMPLETE" -ForegroundColor Green
-    Write-Host ("=" * 70) -ForegroundColor Green
+    Write-Host "  Qualification levels (check which apply to this run):"
+    Write-Host ""
+    Write-Host "  [ ] [L1-SIM]  Simulated — walletd-sim, no real consensus (CI only)"
+    Write-Host "  [ ] [L1-REAL] Real Esmeralda consensus — verify ALL of the following:"
+    Write-Host "        [ ] T01-T07 PASS: Fund → observed OUTPUT → Claim → SPENT by CLAIM"
+    Write-Host "        [ ] T05 obs2.by === 'CLAIM' confirmed before CLAIMED journal entry"
+    Write-Host "        [ ] T06 mined_in_block_height > 0 confirmed"
+    Write-Host "        [ ] T08 PASS: wrong-preimage rejected (gRPC code 3)"
+    Write-Host "        [ ] T09 PASS: double-preimage rejected"
+    Write-Host "        [ ] T09b PASS: original claim SPENT by CLAIM before double-claim test"
+    Write-Host "        [ ] T10 PASS: double-claim rejected (gRPC code 9); output state verified"
+    Write-Host "        [ ] T11 PASS: pre-timelock refund rejected (gRPC code 9)"
+    Write-Host "        [ ] T12–T13 PASS: refund confirmed SPENT by REFUND (requires ~24 h)"
+    Write-Host "        [ ] Network gate PASS: esmeralda confirmed, genesis hash logged"
+    Write-Host "        [ ] No FUNDING_INTENT left unresolved in journal"
+    Write-Host ""
+    Write-Host "  [ ] [CROSS]   Cross-layer XTM<>TARI — requires separate CONSENSUS_UNSAFE lift"
+    Write-Host ""
+    Write-Host "  LIMITATION: Wallet-level rejection tests (T08–T11) confirm walletd refused."
+    Write-Host "  Consensus-level enforcement requires on-chain evidence from a live run." -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  Reports saved in: $env:USERPROFILE\.shadow-swap-bridge\"
-    Write-Host ""
-    Write-Host "  Qualification levels:"
-    Write-Host "  [L1-SIM]  Simulated (walletd-sim, no real consensus) — from CI"
-    Write-Host "  [L1-REAL] Real L1 consensus (Esmeralda, real block confirmation) — this script"
-    Write-Host "  [CROSS]   Complete cross-layer XTM<->TARI qualification — requires CONSENSUS_UNSAFE lift"
     Write-Host ""
     Write-Host "  The bridge's CONSENSUS_UNSAFE gate remains active." -ForegroundColor Yellow
     Write-Host "  Cross-layer qualification requires a separate approval gate." -ForegroundColor Yellow
