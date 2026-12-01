@@ -1,0 +1,392 @@
+{
+  "agreed": {
+    "adaptorLeafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641",
+    "claimKeysHex": [
+      "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+      "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+    ],
+    "claimantSealKeyHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275",
+    "currentFormatVersion": 2,
+    "escrowCommitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+    "escrowSubstateId": "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+    "feeMicro": "200000",
+    "maxEpochAtMost": 49,
+    "network": 16,
+    "tariResourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+    "tariResourceSubstateId": "resource_0101010101010101010101010101010101010101010101010101010101010101"
+  },
+  "cases": [
+    {
+      "name": "agreed",
+      "rustAccepts": true,
+      "rustReasons": [],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200000",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [],
+        "maxEpoch": 40,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275"
+      }
+    },
+    {
+      "name": "another fee",
+      "rustAccepts": false,
+      "rustReasons": [
+        "the claim reveals 200001 for its fee, not the agreed 200000"
+      ],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200001",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [],
+        "maxEpoch": 40,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275"
+      }
+    },
+    {
+      "name": "a long expiry",
+      "rustAccepts": false,
+      "rustReasons": [
+        "the claim stays valid until epoch 60"
+      ],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200000",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [],
+        "maxEpoch": 60,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275"
+      }
+    },
+    {
+      "name": "the refund leaf",
+      "rustAccepts": false,
+      "rustReasons": [
+        "the claim does not spend the escrow by its adaptor leaf"
+      ],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "3f9646c60a37a5bab61154b92d847b88a8109c9cfe51a65e43af4337781c9a07"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200000",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [],
+        "maxEpoch": 40,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275"
+      }
+    },
+    {
+      "name": "an extra instruction",
+      "rustAccepts": false,
+      "rustReasons": [
+        "the claim carries instructions beyond paying its fee from the escrow"
+      ],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200000",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [
+          {
+            "kind": "Other",
+            "name": "DropAllProofsInWorkspace"
+          }
+        ],
+        "maxEpoch": 40,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275"
+      }
+    },
+    {
+      "name": "sealed by someone else",
+      "rustAccepts": false,
+      "rustReasons": [
+        "the claim is not sealed by the claimant"
+      ],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200000",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [],
+        "maxEpoch": 40,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "442a3d3e4e05352a06869cc49256d1f536caaa9199cf2f15062ea40ad0aff126"
+      }
+    },
+    {
+      "name": "a third authorizer",
+      "rustAccepts": false,
+      "rustReasons": [
+        "the claim is not authorized by exactly the two claim-leaf keys"
+      ],
+      "summary": {
+        "authorizerKeysHex": [
+          "6015b732b61b3fb296d73fa41dc62a53cdb726f94b8cbeb9836fe61d6b60004a",
+          "389578fd85311499f3db1b05fe1e1b23cf2a9e31c088378779582e0a30c8f356",
+          "442a3d3e4e05352a06869cc49256d1f536caaa9199cf2f15062ea40ad0aff126"
+        ],
+        "declaredInputs": [
+          "resource_0101010101010101010101010101010101010101010101010101010101010101",
+          "utxo_0101010101010101010101010101010101010101010101010101010101010101_82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137"
+        ],
+        "feeInstructions": [
+          {
+            "inputBucket": null,
+            "inputs": [
+              {
+                "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+                "witness": {
+                  "dataHex": "",
+                  "kind": "ScriptPath",
+                  "leafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641"
+                }
+              }
+            ],
+            "kind": "StealthTransfer",
+            "resourceHex": "0101010101010101010101010101010101010101010101010101010101010101",
+            "revealedInputMicro": "0",
+            "revealedOutputMicro": "200000",
+            "stealthOutputCount": 1
+          },
+          {
+            "key": "0",
+            "kind": "PutLastInstructionOutputOnWorkspace"
+          },
+          {
+            "bucket": "0",
+            "kind": "PayFeeFromBucket"
+          }
+        ],
+        "formatVersion": 2,
+        "instructions": [],
+        "maxEpoch": 40,
+        "minEpoch": null,
+        "network": 16,
+        "sealSignerHex": "b25693dcc565f3d7f3777ada21bd670eefc696cd55002870026c2d0bc0700275"
+      }
+    }
+  ],
+  "escrow": {
+    "amountMicro": "1000000",
+    "claimLeafHashHex": "dc5b4ab3f5b0a077c6933979e57f8ce00610409beee7d356dfd5fe0426fb3641",
+    "commitmentHex": "82b461c6057b0bbf9a79347dcb79c7c0e03f1c919a5204a563b67c63a06dd137",
+    "conditionRootHex": "e13e0ec11fccc70ab804431bc0ad3f226adbff3640794c007d8862dc0d7337ad",
+    "refundLeafHashHex": "3f9646c60a37a5bab61154b92d847b88a8109c9cfe51a65e43af4337781c9a07",
+    "unspendableSpendKeyHex": "4a35a7591d0cbb09e2d012142bb1965e4ed5f1568d7f5693780db0f6cddf6e51"
+  },
+  "generatedBy": "tools/ootle-submarine tests/engine.rs write_cross_language_vectors",
+  "transcriptHash": "9c7f7ce8a04960837faf39a8cf887bdd8adde15a856d594106805576724e7eeb",
+  "unspendableKeyInputHex": "856942f47557970e5bac02f65f407f77e8fb92f98eb026909b042342d5d75404a328c6b15bc5bcfacf7e744240b8ce85d38068e2fae5d32d8c635366dbc6c08e"
+}

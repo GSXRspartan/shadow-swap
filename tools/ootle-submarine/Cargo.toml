@@ -1,0 +1,41 @@
+[package]
+name = "ootle-submarine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+description = "Shadow Swap: the Ootle leg of a Minotari <-> Ootle submarine swap - escrow codec, transaction builders, pre-sign verification"
+
+# Pinned to the tari-ootle revision the consensus fix and every test here were run against. Check the network's
+# validator version before use (see README): the transaction format and the stealth rules must match.
+[dependencies]
+tari_ootle_transaction = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+tari_engine_types = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+tari_template_lib_types = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+tari_ootle_wallet_crypto = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+tari_ootle_common_types = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+ootle_byte_type = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba", features = ["crypto"] }
+tari_crypto = "0.24.1"
+curve25519-dalek = { version = "=5.0.0", default-features = false, features = ["alloc"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+hex = "0.4"
+sha2 = "0.10.8"
+rand = "0.10.1"
+thiserror = "2"
+
+[dev-dependencies]
+tari_template_test_tooling = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+tari_template_lib = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
+
+[features]
+# Only with the private stealth-input-lock-admission patch applied to the tari-ootle tree (see README).
+private-lock-admission = []
+
+[lib]
+name = "ootle_submarine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ootle-submarine"
+path = "src/main.rs"

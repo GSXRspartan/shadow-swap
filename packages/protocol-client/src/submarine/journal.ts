@@ -26,6 +26,8 @@ export interface SubmarineEvent {
   readonly seq: number;
   readonly at: string;
   readonly kind: SubmarineAction | 'CREATED' | 'ABANDONED';
+  /** `intent` is written before the action is taken, `acknowledged` once the node or counterparty accepted it. */
+  readonly phase?: 'intent' | 'acknowledged';
 }
 
 export interface SubmarineSwapRecord {
@@ -59,21 +61,30 @@ function journalPatch(record: SubmarineSwapRecord, action: SubmarineAction): Par
       return { l1FundingBroadcast: true };
     case 'FUND_L2':
       return { l2FundingBroadcast: true };
+    case 'REQUEST_PRESIG':
+      return { presigRequested: true };
     case 'SEND_PRESIG':
       return { presigSent: true };
     case 'RELEASE_PREIMAGE':
       return { preimageReleased: true };
     case 'BROADCAST_L2_CLAIM':
-      return record.profile === 'sha256-stock-htlc' && record.role === 'xtmSeller' ? { revealed: true } : {};
     case 'BROADCAST_L1_CLAIM':
-      return record.profile === 'rfc0310-ptlc' && record.role === 'tariSeller' ? { revealed: true } : {};
+      return revealsSecret(record, action) ? { revealed: true } : {};
     default:
       return {};
   }
 }
 
+/** Whether `action` is the one that reveals this party's secret (and so has an acknowledgement worth recording). */
+function revealsSecret(record: SubmarineSwapRecord, action: SubmarineAction): boolean {
+  return (
+    (action === 'BROADCAST_L2_CLAIM' && record.profile === 'sha256-stock-htlc' && record.role === 'xtmSeller') ||
+    (action === 'BROADCAST_L1_CLAIM' && record.profile === 'rfc0310-ptlc' && record.role === 'tariSeller')
+  );
+}
+
 const ROLE_ACTIONS: Readonly<Record<SwapRole, readonly SubmarineAction[]>> = {
-  xtmSeller: ['FUND_L1', 'RELEASE_PREIMAGE', 'BROADCAST_L2_CLAIM', 'BROADCAST_L1_REFUND'],
+  xtmSeller: ['FUND_L1', 'REQUEST_PRESIG', 'RELEASE_PREIMAGE', 'BROADCAST_L2_CLAIM', 'BROADCAST_L1_REFUND'],
   tariSeller: ['FUND_L2', 'SEND_PRESIG', 'BROADCAST_L1_CLAIM', 'BROADCAST_L2_REFUND'],
 };
 
@@ -85,7 +96,24 @@ export function recordIntent(record: SubmarineSwapRecord, action: SubmarineActio
   return {
     ...record,
     journal: { ...record.journal, ...journalPatch(record, action) },
-    events: [...record.events, { seq: record.events.length, at, kind: action }],
+    events: [...record.events, { seq: record.events.length, at, kind: action, phase: 'intent' }],
+  };
+}
+
+/**
+ * Records that the node (or counterparty) accepted `action`. For the secret-revealing broadcast this is what lets the
+ * decision function treat the secret as possibly public; an intent alone does not.
+ */
+export function recordAcknowledged(record: SubmarineSwapRecord, action: SubmarineAction, at: string): SubmarineSwapRecord {
+  if (!ROLE_ACTIONS[record.role].includes(action)) {
+    throw new SubmarineRecordError(`a ${record.role} never takes ${action}`);
+  }
+  const intended = record.events.some((e) => e.kind === action && e.phase !== 'acknowledged');
+  if (!intended) throw new SubmarineRecordError(`${action} was acknowledged without a recorded intent`);
+  return {
+    ...record,
+    journal: revealsSecret(record, action) ? { ...record.journal, revealAcknowledged: true } : record.journal,
+    events: [...record.events, { seq: record.events.length, at, kind: action, phase: 'acknowledged' }],
   };
 }
 

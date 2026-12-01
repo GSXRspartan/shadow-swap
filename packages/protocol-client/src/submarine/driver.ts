@@ -14,7 +14,7 @@
  * A liquidity provider is always online, so each direction prefers the profile that puts the obligation on it.
  */
 
-import { type SubmarineSwapRecord, recordIntent } from './journal.js';
+import { type SubmarineSwapRecord, recordAcknowledged, recordIntent } from './journal.js';
 import {
   type SettlementProfile,
   type SubmarineAction,
@@ -61,6 +61,8 @@ export interface SubmarineL2Port {
 
 /** Off-chain messages to the counterparty, bound to the transcript hash. */
 export interface SubmarineMessagePort {
+  /** rfc0310-ptlc, xtmSeller: send the claim transaction the claimant built, for the tariSeller to verify and pre-sign. */
+  requestPresignature(record: SubmarineSwapRecord): Promise<void>;
   sendPresignature(record: SubmarineSwapRecord): Promise<void>;
   releasePreimage(record: SubmarineSwapRecord): Promise<void>;
 }
@@ -83,6 +85,8 @@ function perform(action: SubmarineAction, record: SubmarineSwapRecord, ports: Su
       return ports.l1.fund(record);
     case 'FUND_L2':
       return ports.l2.fundEscrow(record);
+    case 'REQUEST_PRESIG':
+      return ports.messages.requestPresignature(record);
     case 'SEND_PRESIG':
       return ports.messages.sendPresignature(record);
     case 'RELEASE_PREIMAGE':
@@ -106,8 +110,9 @@ export interface SubmarineStepInput {
 }
 
 /**
- * One step: decide, and for each action persist the intent and only then act. Returns the record as persisted. A
- * failure in an action leaves the intent recorded; the next step re-derives and retries it (actions are idempotent).
+ * One step: decide, and for each action persist the intent, act, and persist the acknowledgement. Returns the record
+ * as persisted. A failure in an action leaves only the intent recorded; the next step re-derives and retries it
+ * (actions are idempotent), and the intent alone never relaxes a deadline gate.
  */
 export async function runSubmarineStep(input: SubmarineStepInput, ports: SubmarinePorts): Promise<SubmarineSwapRecord> {
   const { observation, timing } = input;
@@ -124,6 +129,8 @@ export async function runSubmarineStep(input: SubmarineStepInput, ports: Submari
     record = recordIntent(record, action, input.now());
     await ports.store.save(record);
     await perform(action, record, ports);
+    record = recordAcknowledged(record, action, input.now());
+    await ports.store.save(record);
   }
   return record;
 }

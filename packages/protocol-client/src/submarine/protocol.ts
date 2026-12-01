@@ -42,8 +42,15 @@ export interface SubmarineJournalState {
   readonly presigSent: boolean;
   /** rfc0310-ptlc, xtmSeller: the L1 pre-image has been handed over. */
   readonly preimageReleased: boolean;
-  /** The secret-revealing transaction has been broadcast (sha: the xtmSeller's Ootle claim; ptlc: the tariSeller's L1 swap). */
+  /**
+   * The secret-revealing transaction is ABOUT to be broadcast (sha: the xtmSeller's Ootle claim; ptlc: the tariSeller's
+   * L1 swap). Written ahead, so it may be set for a broadcast that never happened.
+   */
   readonly revealed: boolean;
+  /** The node accepted the secret-revealing transaction: the secret may now be known to the counterparty. */
+  readonly revealAcknowledged: boolean;
+  /** rfc0310-ptlc, xtmSeller: the claim transaction to pre-sign has been sent to the tariSeller. */
+  readonly presigRequested: boolean;
 }
 
 export const EMPTY_JOURNAL: SubmarineJournalState = {
@@ -52,6 +59,8 @@ export const EMPTY_JOURNAL: SubmarineJournalState = {
   presigSent: false,
   preimageReleased: false,
   revealed: false,
+  revealAcknowledged: false,
+  presigRequested: false,
 };
 
 export interface ObservedLeg {
@@ -73,11 +82,22 @@ export interface ObservedL1Leg extends ObservedLeg {
 export interface ObservedL2Leg extends ObservedLeg {
   /** sha: the epoch E the claim closes and the refund opens; ptlc: the refund epoch Er. */
   readonly escrowEpoch: number;
+  /**
+   * The network has a record of this party's claim transaction (pending, committed or aborted), looked up by the
+   * transaction id the journal recorded before broadcasting. Distinguishes a claim that went out from one that a crash
+   * stopped before it left.
+   */
+  readonly myClaimSeen: boolean;
 }
 
 export interface SubmarineObservation {
-  /** The L1 tip height. */
+  /** The L1 tip height: the highest tip among the sources consulted (see `assessL1Tip`). */
   readonly now: number;
+  /**
+   * The tip is corroborated and recent (`assessL1Tip`). A stale or eclipsed view under-states `now` and so over-states
+   * the time left; no step that commits funds or reveals a secret is taken on one.
+   */
+  readonly tipFresh: boolean;
   /** The Ootle epoch in force. */
   readonly epoch: number;
   readonly l1: ObservedL1Leg | null;
@@ -88,6 +108,11 @@ export interface SubmarineObservation {
   readonly presigVerified: boolean;
   /** rfc0310-ptlc, tariSeller: holds the xtmSeller's pre-image and it hashes to the agreed digest. */
   readonly preimageVerified: boolean;
+  /**
+   * rfc0310-ptlc, tariSeller: holds the claim transaction the xtmSeller asks to be pre-signed, and it is exactly the
+   * agreed claim (`verifyPtlcClaimForPresign`). The pre-signature authorizes whatever transaction it signs.
+   */
+  readonly presigRequestVerified: boolean;
   /** This party's claim of the counterparty's leg has committed / been mined. */
   readonly counterpartyLegClaimed: boolean;
 }
@@ -95,6 +120,7 @@ export interface SubmarineObservation {
 export type SubmarineAction =
   | 'FUND_L1'
   | 'FUND_L2'
+  | 'REQUEST_PRESIG'
   | 'SEND_PRESIG'
   | 'RELEASE_PREIMAGE'
   | 'BROADCAST_L1_CLAIM'
@@ -119,18 +145,23 @@ export function decideSubmarineActions(input: SubmarineDecisionInput): Submarine
 
 function decideXtmSeller({ profile, timing, journal, observation: o, fundL1By }: SubmarineDecisionInput): SubmarineAction[] {
   const actions: SubmarineAction[] = [];
-  if (!journal.l1FundingBroadcast && o.now <= fundL1By) actions.push('FUND_L1');
+  if (!journal.l1FundingBroadcast && o.tipFresh && o.now <= fundL1By) actions.push('FUND_L1');
 
   const l2 = o.l2;
   const escrowUsable = l2 !== null && l2.verified && !l2.spent;
   if (profile === 'sha256-stock-htlc') {
-    // Reveal only while the claim can still commit before epoch E can begin. Once revealed, keep the claim in
-    // flight while the claim leaf is still open: the preimage is public whatever happens.
+    // Reveal only while the claim can still commit before epoch E can begin. Once the claim may have left — the node
+    // acknowledged it, or the network knows its id — the preimage may be public, so keep the claim in flight while its
+    // leaf is still open. A journal that only records the INTENT proves nothing left: a crash between writing it and
+    // broadcasting must not relax the gate, or the first real reveal could come too late to commit.
     if (escrowUsable && !l2.myClaimPending) {
-      const mayReveal = journal.revealed ? o.epoch < l2.escrowEpoch : shaRevealStillSafe(timing, o.now, l2.escrowEpoch);
+      const mayBeOut = journal.revealAcknowledged || l2.myClaimSeen;
+      const mayReveal = mayBeOut ? o.epoch < l2.escrowEpoch : o.tipFresh && shaRevealStillSafe(timing, o.now, l2.escrowEpoch);
       if (mayReveal) actions.push('BROADCAST_L2_CLAIM');
     }
   } else {
+    // The claimant builds the claim (so no pre-signer can choose its outputs) and asks for the pre-signature over it.
+    if (escrowUsable && !o.presigVerified && !journal.presigRequested) actions.push('REQUEST_PRESIG');
     if (escrowUsable && o.presigVerified && !journal.preimageReleased && o.l1 !== null && o.l1.verified) {
       actions.push('RELEASE_PREIMAGE');
     }
@@ -153,7 +184,7 @@ function decideTariSeller({ profile, timing, journal, observation: o, fundL1By }
   // The quote binds the xtmSeller to fund within its window; an L1 leg mined later is a stale quote, never funded against.
   const l1WithinQuote = l1 !== null && o.now - l1.confirmations + 1 <= fundL1By + timing.l1MineDelayBlocks;
 
-  if (!journal.l2FundingBroadcast && l1Final && l1WithinQuote) {
+  if (!journal.l2FundingBroadcast && o.tipFresh && l1Final && l1WithinQuote) {
     const useful =
       profile === 'sha256-stock-htlc'
         ? shaFundingStillUseful(timing, o.now, shaEscrowEpoch(timing, l1.closeHeight))
@@ -163,7 +194,16 @@ function decideTariSeller({ profile, timing, journal, observation: o, fundL1By }
   }
 
   const l2 = o.l2;
-  if (profile === 'rfc0310-ptlc' && l2 !== null && !l2.spent && journal.l2FundingBroadcast && !journal.presigSent) {
+  // The pre-signature authorizes the exact transaction it signs: only ever over a verified claim (the agreed escrow,
+  // output, fee and expiry, nothing else).
+  if (
+    profile === 'rfc0310-ptlc' &&
+    l2 !== null &&
+    !l2.spent &&
+    journal.l2FundingBroadcast &&
+    !journal.presigSent &&
+    o.presigRequestVerified
+  ) {
     actions.push('SEND_PRESIG');
   }
 
@@ -173,6 +213,7 @@ function decideTariSeller({ profile, timing, journal, observation: o, fundL1By }
       if (o.secretKnown) actions.push('BROADCAST_L1_CLAIM');
     } else if (
       o.preimageVerified &&
+      o.tipFresh &&
       l1Final &&
       // Revealing t is only safe while the swap is certain to be mined before the refund opens.
       ptlcSwapStillSafe(timing, o.now, l1.closeHeight)

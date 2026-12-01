@@ -79,19 +79,27 @@ test('heights encode as unsigned LEB128', () => {
 
 // ---- deadlines on real network constants -----------------------------------------------------------------------------
 
-test('Esmeralda: the SHA escrow epoch leaves both parties their windows inside the stock 720-block HTLC', () => {
-  const t = sub.SUBMARINE_TIMING.esmeralda;
-  const fundedAt = 100_000;
-  const h1 = fundedAt + sub.STOCK_WALLET_HTLC_REFUND_BLOCKS;
-  const E = sub.shaEscrowEpoch(t, h1);
-  // tariSeller: the latest successful reveal plus reaction and mining lands strictly before h1.
-  assert.ok(sub.latestEpochStart(t, E) - 1 + t.reactionBlocks + t.l1MineDelayBlocks <= h1 - 1 - t.safetyMarginBlocks);
-  // xtmSeller: a reveal right after funding (+confirmations) is still safe.
-  const escrowAt = fundedAt + t.l1FinalityConfirmations + t.l2CommitDelayBlocks;
-  assert.ok(sub.shaFundingStillUseful(t, fundedAt + t.l1FinalityConfirmations, E));
-  assert.ok(sub.shaRevealStillSafe(t, escrowAt + t.reactionBlocks, E));
-  const revealWindow = sub.earliestEpochStart(t, E) - escrowAt;
-  assert.ok(revealWindow > 300, `reveal window ${revealWindow} blocks`);
+test('SHA: the escrow epoch leaves both parties their windows inside the stock 720-block HTLC (Esmeralda, mainnet)', () => {
+  for (const [network, t] of Object.entries(sub.SUBMARINE_TIMING)) {
+    for (const fundedAt of [100_000, 100_037, 2_000_011]) {
+      const h1 = fundedAt + sub.STOCK_WALLET_HTLC_REFUND_BLOCKS;
+      const E = sub.shaEscrowEpoch(t, h1);
+      // tariSeller: a claim pinned before E but held prepared until the max_epoch grace runs out still commits early
+      // enough for the L1 claim built on its preimage to be FINAL strictly before h1.
+      const latestCommit = sub.shaLatestClaimCommitHeight(t, E);
+      assert.equal(latestCommit, sub.latestEpochStart(t, E + sub.LOCAL_PREPARED_GRACE_EPOCHS) - 1 + t.l2CommitDelayBlocks);
+      assert.ok(sub.finalAt(t, latestCommit + t.reactionBlocks + t.l1MineDelayBlocks) <= h1 - 1 - t.safetyMarginBlocks, network);
+      // ... and E is the latest epoch for which that holds.
+      assert.ok(sub.finalAt(t, sub.shaLatestClaimCommitHeight(t, E + 1) + t.reactionBlocks + t.l1MineDelayBlocks) > h1 - 1 - t.safetyMarginBlocks);
+      assert.equal(sub.shaClaimMaxEpoch(E), E - 1);
+      // xtmSeller: a reveal right after funding (+confirmations) is still safe.
+      const escrowAt = fundedAt + t.l1FinalityConfirmations + t.l2CommitDelayBlocks;
+      assert.ok(sub.shaFundingStillUseful(t, fundedAt + t.l1FinalityConfirmations, E), network);
+      assert.ok(sub.shaRevealStillSafe(t, escrowAt + t.reactionBlocks, E), network);
+      const revealWindow = sub.earliestEpochStart(t, E) - escrowAt;
+      assert.ok(revealWindow > 200, `${network}: reveal window ${revealWindow} blocks`);
+    }
+  }
 });
 
 test('PTLC: the refund epoch cannot open before the xtmSeller can claim after the latest swap', () => {
@@ -99,23 +107,35 @@ test('PTLC: the refund epoch cannot open before the xtmSeller can claim after th
     for (const h1 of [1_000, 54_321, 1_000_000]) {
       const Er = sub.ptlcRefundEpoch(t, h1);
       assert.ok(h1 - 1 + t.reactionBlocks + t.l2CommitDelayBlocks + t.safetyMarginBlocks < sub.earliestEpochStart(t, Er));
-      assert.ok(sub.ptlcSwapStillSafe(t, h1 - 1 - t.l1MineDelayBlocks - t.safetyMarginBlocks, h1));
-      assert.ok(!sub.ptlcSwapStillSafe(t, h1 - t.l1MineDelayBlocks - t.safetyMarginBlocks, h1));
+      // The swap must be FINAL (not just mined) before h1: a reorg could otherwise carry it past h1 with t public.
+      const lastSafe = h1 - 1 - t.safetyMarginBlocks - t.l1MineDelayBlocks - (t.l1FinalityConfirmations - 1);
+      assert.ok(sub.ptlcSwapStillSafe(t, lastSafe, h1));
+      assert.ok(!sub.ptlcSwapStillSafe(t, lastSafe + 1, h1));
     }
   }
 });
 
 // ---- the decision function -----------------------------------------------------------------------------------------
 
-const leg = (extra) => ({ confirmations: 20, verified: true, spent: false, myClaimPending: false, myRefundPending: false, ...extra });
+const leg = (extra) => ({
+  confirmations: 20,
+  verified: true,
+  spent: false,
+  myClaimPending: false,
+  myRefundPending: false,
+  myClaimSeen: false,
+  ...extra,
+});
 const obs = (extra) => ({
   now: 0,
+  tipFresh: true,
   epoch: 0,
   l1: null,
   l2: null,
   secretKnown: false,
   presigVerified: false,
   preimageVerified: false,
+  presigRequestVerified: false,
   counterpartyLegClaimed: false,
   ...extra,
 });
@@ -130,9 +150,42 @@ test('sha xtmSeller reveals only against a verified escrow, and only while the c
   assert.ok(decide('sha256-stock-htlc', 'xtmSeller', obs({ ...base, now: lastSafe })).includes('BROADCAST_L2_CLAIM'));
   assert.ok(!decide('sha256-stock-htlc', 'xtmSeller', obs({ ...base, now: lastSafe + 1 })).includes('BROADCAST_L2_CLAIM'));
   assert.ok(!decide('sha256-stock-htlc', 'xtmSeller', obs({ ...base, now: 0, l2: leg({ escrowEpoch: E, verified: false }) })).includes('BROADCAST_L2_CLAIM'));
-  // Once revealed, keep the claim in flight while the leaf is open, even past the "safe to reveal" point.
-  const revealed = { ...sub.EMPTY_JOURNAL, revealed: true };
-  assert.ok(decide('sha256-stock-htlc', 'xtmSeller', obs({ ...base, now: lastSafe + 1, epoch: E - 1 }), revealed).includes('BROADCAST_L2_CLAIM'));
+  // Once the claim may have left — the node acknowledged it, or the network knows its id — keep it in flight while the
+  // leaf is open, even past the "safe to reveal" point: the preimage may be public.
+  const late = obs({ ...base, now: lastSafe + 1, epoch: E - 1 });
+  const acknowledged = { ...sub.EMPTY_JOURNAL, revealed: true, revealAcknowledged: true };
+  assert.ok(decide('sha256-stock-htlc', 'xtmSeller', late, acknowledged).includes('BROADCAST_L2_CLAIM'));
+  const seen = obs({ ...base, now: lastSafe + 1, epoch: E - 1, l2: leg({ escrowEpoch: E, myClaimSeen: true }) });
+  assert.ok(decide('sha256-stock-htlc', 'xtmSeller', seen, { ...sub.EMPTY_JOURNAL, revealed: true }).includes('BROADCAST_L2_CLAIM'));
+  // An intent alone proves nothing left (a crash may have come first): the safe-window gate still applies, so a late
+  // restart does not make its first real reveal too late to commit (review finding 3).
+  const intentOnly = { ...sub.EMPTY_JOURNAL, revealed: true };
+  assert.ok(!decide('sha256-stock-htlc', 'xtmSeller', late, intentOnly).includes('BROADCAST_L2_CLAIM'));
+  assert.ok(decide('sha256-stock-htlc', 'xtmSeller', obs({ ...base, now: lastSafe }), intentOnly).includes('BROADCAST_L2_CLAIM'));
+  // A stale or uncorroborated tip under-states the time used: no first reveal on it.
+  assert.ok(!decide('sha256-stock-htlc', 'xtmSeller', obs({ ...base, now: lastSafe, tipFresh: false })).includes('BROADCAST_L2_CLAIM'));
+});
+
+test('no funding and no secret-revealing step is taken on a stale L1 tip', () => {
+  const l1 = leg({ closeHeight: 200, confirmations: 1 });
+  assert.ok(!decide('sha256-stock-htlc', 'xtmSeller', obs({ tipFresh: false })).includes('FUND_L1'));
+  assert.ok(!decide('sha256-stock-htlc', 'tariSeller', obs({ now: 2, l1, tipFresh: false })).includes('FUND_L2'));
+  const ptlcL1 = leg({ closeHeight: 20 });
+  assert.ok(!decide('rfc0310-ptlc', 'tariSeller', obs({ now: 1, l1: ptlcL1, preimageVerified: true, tipFresh: false })).includes('BROADCAST_L1_CLAIM'));
+  // Refunds need no freshness: the chain itself refuses one that is early.
+  assert.ok(decide('rfc0310-ptlc', 'xtmSeller', obs({ now: 30, l1: ptlcL1, tipFresh: false })).includes('BROADCAST_L1_REFUND'));
+});
+
+test('the L1 tip is the highest corroborated, recent report', () => {
+  const policy = { minSources: 2, maxHeaderAgeSec: 600, maxSpreadBlocks: 3 };
+  const now = 1_000_000;
+  const fresh = sub.assessL1Tip([{ height: 100, headerTimestampSec: now - 60 }, { height: 98, headerTimestampSec: now - 120 }], now, policy);
+  assert.deepEqual([fresh.tip, fresh.fresh], [100, true]);
+  assert.equal(sub.assessL1Tip([{ height: 100, headerTimestampSec: now - 60 }], now, policy).fresh, false, 'one source');
+  const eclipsed = sub.assessL1Tip([{ height: 100, headerTimestampSec: now - 60 }, { height: 80, headerTimestampSec: now - 60 }], now, policy);
+  assert.deepEqual([eclipsed.tip, eclipsed.fresh], [100, false]);
+  assert.equal(sub.assessL1Tip([{ height: 100, headerTimestampSec: now - 900 }, { height: 100, headerTimestampSec: now - 900 }], now, policy).fresh, false);
+  assert.equal(sub.assessL1Tip([], now, policy).fresh, false);
 });
 
 test('tariSeller never funds against a stale or unverified L1 leg', () => {
@@ -141,6 +194,17 @@ test('tariSeller never funds against a stale or unverified L1 leg', () => {
   assert.ok(!decide('sha256-stock-htlc', 'tariSeller', obs({ now: 2, l1: { ...l1, verified: false } })).includes('FUND_L2'));
   // Mined at height 40, long after the quote's funding window: a stale quote.
   assert.ok(!decide('sha256-stock-htlc', 'tariSeller', obs({ now: 40, l1 })).includes('FUND_L2'));
+});
+
+test('ptlc tariSeller pre-signs only a claim it verified, and only once', () => {
+  const l2 = leg({ escrowEpoch: 9 });
+  const funded = { ...sub.EMPTY_JOURNAL, l2FundingBroadcast: true };
+  assert.ok(!decide('rfc0310-ptlc', 'tariSeller', obs({ l2 }), funded).includes('SEND_PRESIG'));
+  assert.ok(decide('rfc0310-ptlc', 'tariSeller', obs({ l2, presigRequestVerified: true }), funded).includes('SEND_PRESIG'));
+  assert.ok(!decide('rfc0310-ptlc', 'tariSeller', obs({ l2, presigRequestVerified: true }), { ...funded, presigSent: true }).includes('SEND_PRESIG'));
+  // The claimant builds the claim and asks for the pre-signature once the escrow verifies.
+  assert.ok(decide('rfc0310-ptlc', 'xtmSeller', obs({ l2 })).includes('REQUEST_PRESIG'));
+  assert.ok(!decide('rfc0310-ptlc', 'xtmSeller', obs({ l2: leg({ escrowEpoch: 9, verified: false }) })).includes('REQUEST_PRESIG'));
 });
 
 test('ptlc tariSeller reveals t only while the swap is certain to be mined before h1', () => {
@@ -236,7 +300,12 @@ test('the journal is write-ahead, role-checked, secret-free and tamper-evident',
   assert.equal(r.journal.l1FundingBroadcast, true);
   r = sub.recordIntent(r, 'BROADCAST_L2_CLAIM', '2026-12-01T00:00:02Z');
   assert.equal(r.journal.revealed, true, 'the sha xtmSeller claim reveals the preimage');
+  assert.equal(r.journal.revealAcknowledged, false, 'an intent is not an acknowledgement');
+  r = sub.recordAcknowledged(r, 'BROADCAST_L2_CLAIM', '2026-12-01T00:00:03Z');
+  assert.equal(r.journal.revealAcknowledged, true);
+  assert.deepEqual(r.events.slice(-2).map((e) => e.phase), ['intent', 'acknowledged']);
   assert.throws(() => sub.recordIntent(r, 'FUND_L2', 'x'), /never takes/);
+  assert.throws(() => sub.recordAcknowledged(r, 'BROADCAST_L1_REFUND', 'x'), /without a recorded intent/);
 
   const preimage = hex('f');
   const json = sub.serializeSwapRecord(r, [preimage]);
@@ -276,6 +345,95 @@ test('only the agreed KeyAndScript escrow with the unspendable key, agreed root 
   for (const b of bad) assert.equal(sub.verifyObservedEscrow(agreed, b).ok, false, JSON.stringify(b, (_, v) => (typeof v === 'bigint' ? `${v}` : v)));
 });
 
+test('sha: an L1 refund height later than a stock wallet could set is refused (review finding 5)', () => {
+  const agreed = { profile: 'sha256-stock-htlc', minimumValue: 100n, lockHex: hex('9'), claimKeyHex: hex('7'), minimumCloseHeight: 0, refundWindowBlocks: 720 };
+  const observed = { scriptHex: 's', lockHex: hex('9'), claimKeyHex: hex('7'), closeHeight: 1_719, provenMinimumValue: 100n, minedHeight: 1_000 };
+  assert.ok(sub.verifyObservedL1Output(agreed, observed).ok);
+  assert.equal(sub.verifyObservedL1Output(agreed, { ...observed, closeHeight: 1_720 }).ok, false);
+  assert.equal(sub.verifyObservedL1Output(agreed, { ...observed, closeHeight: 900_000 }).ok, false);
+});
+
+test('ptlc: the pre-signer accepts exactly the agreed claim and nothing else (review finding 2)', () => {
+  const k = (c) => c.repeat(64);
+  const agreed = {
+    network: 0x10,
+    currentFormatVersion: 2,
+    tariResourceHex: k('7'),
+    escrowCommitmentHex: k('e'),
+    escrowSubstateId: 'utxo_' + k('7') + '_' + k('e'),
+    tariResourceSubstateId: 'resource_' + k('7'),
+    adaptorLeafHashHex: k('1'),
+    claimantSealKeyHex: k('a'),
+    claimKeysHex: [k('a'), k('b')],
+    feeMicro: 2000n,
+    maxEpochAtMost: 50,
+  };
+  const transfer = {
+    kind: 'StealthTransfer',
+    resourceHex: k('7'),
+    inputs: [{ commitmentHex: k('e'), witness: { kind: 'ScriptPath', leafHashHex: k('1'), dataHex: '' } }],
+    revealedInputMicro: 0n,
+    revealedOutputMicro: 2000n,
+    stealthOutputCount: 1,
+    inputBucket: null,
+  };
+  const good = {
+    network: 0x10,
+    formatVersion: 2,
+    sealSignerHex: k('a'),
+    authorizerKeysHex: [k('b'), k('a')],
+    minEpoch: null,
+    maxEpoch: 40,
+    declaredInputs: [agreed.tariResourceSubstateId, agreed.escrowSubstateId],
+    feeInstructions: [transfer, { kind: 'PutLastInstructionOutputOnWorkspace', key: 'fees' }, { kind: 'PayFeeFromBucket', bucket: 'fees' }],
+    instructions: [],
+  };
+  assert.ok(sub.verifyPtlcClaimForPresign(agreed, good).ok);
+  const withTransfer = (over) => ({ ...good, feeInstructions: [{ ...transfer, ...over }, ...good.feeInstructions.slice(1)] });
+  const bad = {
+    'another network': { ...good, network: 0x11 },
+    'an old format': { ...good, formatVersion: 1 },
+    'sealed by someone else': { ...good, sealSignerHex: k('c') },
+    'a third authorizer': { ...good, authorizerKeysHex: [k('a'), k('b'), k('c')] },
+    'a long expiry': { ...good, maxEpoch: 51 },
+    'an extra input': { ...good, declaredInputs: [...good.declaredInputs, 'component_' + k('d')] },
+    'an extra instruction': { ...good, instructions: [{ kind: 'Other', name: 'CallMethod' }] },
+    'an extra fee instruction': { ...good, feeInstructions: [...good.feeInstructions, { kind: 'Other', name: 'CallMethod' }] },
+    'another fee': withTransfer({ revealedOutputMicro: 2001n }),
+    'a second output': withTransfer({ stealthOutputCount: 2 }),
+    'revealed funds in': withTransfer({ revealedInputMicro: 5n }),
+    'a bucket input': withTransfer({ inputBucket: 'b' }),
+    'another resource': withTransfer({ resourceHex: k('8') }),
+    'another output spent': withTransfer({ inputs: [{ ...transfer.inputs[0], commitmentHex: k('f') }] }),
+    'two outputs spent': withTransfer({ inputs: [transfer.inputs[0], { ...transfer.inputs[0], commitmentHex: k('f') }] }),
+    'the refund leaf': withTransfer({ inputs: [{ commitmentHex: k('e'), witness: { kind: 'ScriptPath', leafHashHex: k('2'), dataHex: '' } }] }),
+    'a key-path spend': withTransfer({ inputs: [{ commitmentHex: k('e'), witness: { kind: 'KeyPath' } }] }),
+    'fee from another bucket': { ...good, feeInstructions: [transfer, good.feeInstructions[1], { kind: 'PayFeeFromBucket', bucket: 'other' }] },
+  };
+  for (const [name, tx] of Object.entries(bad)) assert.equal(sub.verifyPtlcClaimForPresign(agreed, tx).ok, false, name);
+});
+
+test('cross-language: the TypeScript client agrees with the Rust escrow tool on the same transactions', async () => {
+  // Generated by tools/ootle-submarine (tests/engine.rs, write_cross_language_vectors) from transactions its builders
+  // made and its engine tests execute; see that crate's README to regenerate.
+  const v = require('./fixtures/submarine_presign_vectors.json');
+  const input = await sub.unspendableKeyInput(v.transcriptHash);
+  assert.equal(Buffer.from(input).toString('hex'), v.unspendableKeyInputHex, 'same unspendable-key input');
+  const agreed = { ...v.agreed, feeMicro: BigInt(v.agreed.feeMicro), claimKeysHex: v.agreed.claimKeysHex };
+  const toTs = (instructions) =>
+    instructions.map((i) =>
+      i.kind === 'StealthTransfer'
+        ? { ...i, revealedInputMicro: BigInt(i.revealedInputMicro), revealedOutputMicro: BigInt(i.revealedOutputMicro) }
+        : i,
+    );
+  assert.ok(v.cases.length >= 7);
+  for (const c of v.cases) {
+    const summary = { ...c.summary, feeInstructions: toTs(c.summary.feeInstructions), instructions: toTs(c.summary.instructions) };
+    const ts = sub.verifyPtlcClaimForPresign(agreed, summary);
+    assert.equal(ts.ok, c.rustAccepts, `${c.name}: TypeScript ${JSON.stringify(ts.reasons ?? [])} vs Rust ${JSON.stringify(c.rustReasons)}`);
+  }
+});
+
 // ---- the executable model ------------------------------------------------------------------------------------------
 
 const T = sub.MODEL_TIMING;
@@ -302,6 +460,15 @@ test('model: with lock admission neither party can lose, in either role, under e
   }
 });
 
+test('model: a claim pinned before E and held prepared beats a deadline derived without the max_epoch rule (review finding 1)', () => {
+  const held = sub.exploreSubmarineSwap({ ...SHA, lockAdmission: true, honest: 'tariSeller', admissionBoundsDeadlineLeaves: false });
+  assert.equal(held.safe, false);
+  assert.match(held.violation, /tariSeller funded and lost/);
+  assert.ok(held.counterexample.some((e) => e.includes('held off by a lock')), 'the honest refund is held off by the pinned claim');
+  // With the rule (BeforeEpoch(E) admitted only from max_epoch < E) and E derived with the grace, it is safe.
+  assert.equal(sub.exploreSubmarineSwap({ ...SHA, lockAdmission: true, honest: 'tariSeller' }).safe, true);
+});
+
 test('model: two honest parties always complete', () => {
   for (const p of [SHA, PTLC]) assert.equal(sub.exploreSubmarineSwap({ ...p, lockAdmission: true, honest: 'both' }).safe, true, p.profile);
 });
@@ -310,7 +477,7 @@ test('model: skipping verification loses funds (escrow key path, refund deadline
   const cases = [
     [{ ...SHA, honest: 'xtmSeller' }, 'ownKeyPath'],
     [{ ...PTLC, honest: 'xtmSeller' }, 'shortDeadline'],
-    [{ ...PTLC, honest: 'tariSeller' }, 'wrongLock'],
+    [{ ...PTLC, honest: 'tariSeller' }, 'pre-signed a claim it had not verified'],
   ];
   for (const [cfg, variant] of cases) {
     const r = sub.exploreSubmarineSwap({ ...cfg, lockAdmission: true, honestVerifies: false });
@@ -351,11 +518,12 @@ function fakePorts(log, { failOn } = {}) {
   return {
     l1: { fund: act('l1.fund'), claim: act('l1.claim'), refund: act('l1.refund') },
     l2: { fundEscrow: act('l2.fund'), claimEscrow: act('l2.claim'), refundEscrow: act('l2.refund') },
-    messages: { sendPresignature: act('presig'), releasePreimage: act('preimage') },
+    messages: { requestPresignature: act('presig-request'), sendPresignature: act('presig'), releasePreimage: act('preimage') },
     store: {
       saved: [],
       async save(record) {
-        log.push(`save:${record.events[record.events.length - 1].kind}`);
+        const last = record.events[record.events.length - 1];
+        log.push(`save:${last.kind}${last.phase === 'acknowledged' ? ':ack' : ''}`);
         this.saved.push(record);
       },
     },
@@ -379,6 +547,7 @@ test('every action is persisted before it is taken, and a failed action is retri
     fakePorts(log2),
   );
   // Funding is not repeated once journaled; the next obligation (the refund, past h1) is persisted then taken.
-  assert.deepEqual(log2, ['save:BROADCAST_L1_REFUND', 'act:l1.refund']);
+  assert.deepEqual(log2, ['save:BROADCAST_L1_REFUND', 'act:l1.refund', 'save:BROADCAST_L1_REFUND:ack']);
   assert.equal(resumed.events.at(-1).kind, 'BROADCAST_L1_REFUND');
+  assert.equal(resumed.events.at(-1).phase, 'acknowledged');
 });

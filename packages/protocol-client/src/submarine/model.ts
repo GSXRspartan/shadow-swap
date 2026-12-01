@@ -9,7 +9,18 @@
  * explored. The honest party may also be offline for a window.
  *
  * What it is: a check of the protocol's ORDERING and DEADLINE logic, and of what consensus must guarantee for it, over
- * every interleaving at small, scaled parameters. What it is not: a model of the cryptography (signatures, adaptor
+ * every interleaving at small, scaled parameters.
+ *
+ * Chain semantics that matter and are modelled as upstream implements them:
+ *   - The engine judges `BeforeEpoch` at the epoch a transaction is PINNED to (its first prepare), not the one it
+ *     commits in. The adversary's claim is pinned as early as its broadcast and may then be held prepared — keeping
+ *     the escrow locked — for as long as consensus lets it: until `max_epoch` + LOCAL_PREPARED_GRACE_EPOCHS, where lock
+ *     admission makes `max_epoch < E`, or indefinitely without that rule. The honest claim is judged, conservatively,
+ *     by the epoch it commits in.
+ *   - A secret in a broadcast transaction is visible to the adversary at once (mempools, gossip); the honest party
+ *     learns it only once the transaction is mined or committed.
+ *   - A crash may fall between persisting a broadcast intent and the broadcast itself.
+ * What it is not: a model of the cryptography (signatures, adaptor
  * pre-signatures, hashes and scripts are taken to work as specified and are tested against upstream code separately)
  * or of the consensus protocol itself (the lock-admission guarantee is an input here; it is measured in upstream's
  * multi-validator harness).
@@ -36,6 +47,7 @@ import {
   decideSubmarineActions,
 } from './protocol.js';
 import {
+  LOCAL_PREPARED_GRACE_EPOCHS,
   type SubmarineTiming,
   epochAtHeight,
   ptlcRefundEpoch,
@@ -70,6 +82,11 @@ export interface ModelConfig {
   readonly horizon: number;
   /** Bound on explored states, so a mistake in parameters fails loudly rather than running forever. */
   readonly maxStates?: number;
+  /**
+   * Lock admission admits a `BeforeEpoch(d)` leaf only from a transaction with `max_epoch < d` (default true). False
+   * models admission without that rule: a claim pinned before E may be held, escrow locked, indefinitely.
+   */
+  readonly admissionBoundsDeadlineLeaves?: boolean;
 }
 
 type TxKind = 'fund' | 'claim' | 'refund' | 'lapse' | 'keypath';
@@ -104,8 +121,18 @@ interface World {
   readonly l2: L2State | null;
   readonly l1Pending: readonly PendingL1[];
   readonly l2Pending: readonly PendingL2[];
-  /** The swap secret is visible to everyone (it was in a broadcast transaction). */
+  /** The swap secret is in a mined / committed transaction: everyone, the honest party included, can read it. */
   readonly secretPublic: boolean;
+  /** The swap secret was in a broadcast transaction: the adversary has it, whether or not it was ever included. */
+  readonly secretSeen: boolean;
+  /** Each party's escrow claim reached the network (so its id is on record). */
+  readonly claimSeen: Readonly<Record<SwapRole, boolean>>;
+  /** rfc0310-ptlc: the claim transaction the xtmSeller asked to be pre-signed. */
+  readonly presigRequest: 'none' | 'valid' | 'malicious';
+  /** An honest tariSeller pre-signed a claim it had not verified (a violation). */
+  readonly presignedUnverified: boolean;
+  /** The honest party already crashed once between an intent and its broadcast (bounds the branching). */
+  readonly crashed: boolean;
   readonly preimage: 'none' | 'valid' | 'invalid';
   readonly presig: 'none' | 'valid' | 'invalid';
   readonly journal: Readonly<Record<SwapRole, SubmarineJournalState>>;
@@ -123,6 +150,34 @@ export interface ModelOutcome {
 
 const AGREED_VALUE = 100n;
 const FUND_L1_BY = 1;
+
+function adversaryOf(cfg: ModelConfig): SwapRole | null {
+  return cfg.honest === 'both' ? null : other(cfg.honest);
+}
+
+/** The party that generates the swap secret, and so knows it from the start. */
+function secretGenerator(cfg: ModelConfig): SwapRole {
+  return isPtlcLike(cfg.profile) ? 'tariSeller' : 'xtmSeller';
+}
+
+function knowsSecret(cfg: ModelConfig, w: World, role: SwapRole): boolean {
+  return role === secretGenerator(cfg) || w.secretPublic || (role === adversaryOf(cfg) && w.secretSeen);
+}
+
+/** The first L1 height at which epoch `e` is in force in a world whose epochs start `slack` blocks late. */
+function epochStartHeight(cfg: ModelConfig, epoch: number, slack: number): number {
+  return epoch * cfg.timing.l1BlocksPerEpoch + cfg.timing.epochLagBlocks + slack;
+}
+
+/**
+ * sha: the last height at which the adversary's claim, pinned before E, can still commit. With lock admission's
+ * max_epoch rule the claim reaches LocalAccept by the end of epoch E − 1 + grace and commits within the commit delay;
+ * without it, consensus does not bound how long it is held.
+ */
+function heldClaimDeadline(cfg: ModelConfig, w: World, escrowEpoch: number): number {
+  if (!cfg.lockAdmission || cfg.admissionBoundsDeadlineLeaves === false) return Number.POSITIVE_INFINITY;
+  return epochStartHeight(cfg, escrowEpoch + LOCAL_PREPARED_GRACE_EPOCHS, w.slack) - 1 + cfg.timing.l2CommitDelayBlocks;
+}
 
 function other(role: SwapRole): SwapRole {
   return role === 'xtmSeller' ? 'tariSeller' : 'xtmSeller';
@@ -205,6 +260,7 @@ function l1Verified(cfg: ModelConfig, l1: L1State, w: World): boolean {
       lockHex: 'H',
       claimKeyHex: 'tariSeller',
       minimumCloseHeight: cfg.profile === 'sha256-stock-htlc' ? 0 : agreedClose,
+      ...(cfg.profile === 'sha256-stock-htlc' ? { refundWindowBlocks: cfg.l1Window } : {}),
     },
     {
       scriptHex: 'script',
@@ -212,6 +268,7 @@ function l1Verified(cfg: ModelConfig, l1: L1State, w: World): boolean {
       claimKeyHex: 'tariSeller',
       closeHeight: l1.closeHeight,
       provenMinimumValue: l1.variant === 'lowValue' ? AGREED_VALUE / 2n : AGREED_VALUE,
+      minedHeight: l1.minedAt,
     },
   ).ok;
 }
@@ -226,9 +283,9 @@ function observe(cfg: ModelConfig, w: World, role: SwapRole): SubmarineObservati
   const has = (list: readonly Pending[], kind: TxKind) => list.some((p) => p.kind === kind && p.by === role);
   const l1 = w.l1;
   const l2 = w.l2;
-  const ptlc = isPtlcLike(cfg.profile);
   return {
     now: w.h,
+    tipFresh: true,
     epoch: epochAtHeight(cfg.timing, w.h, w.slack),
     l1:
       l1 === null
@@ -251,10 +308,13 @@ function observe(cfg: ModelConfig, w: World, role: SwapRole): SubmarineObservati
             spent: l2.spent !== null,
             myClaimPending: has(w.l2Pending, 'claim'),
             myRefundPending: has(w.l2Pending, 'refund'),
+            myClaimSeen: w.claimSeen[role],
           },
-    secretKnown: role === (ptlc ? 'tariSeller' : 'xtmSeller') || w.secretPublic,
+    secretKnown: knowsSecret(cfg, w, role),
     presigVerified: role === 'xtmSeller' && (w.presig === 'valid' || (!cfg.honestVerifies && w.presig !== 'none')),
     preimageVerified: role === 'tariSeller' && (w.preimage === 'valid' || (!cfg.honestVerifies && w.preimage !== 'none')),
+    presigRequestVerified:
+      role === 'tariSeller' && (w.presigRequest === 'valid' || (!cfg.honestVerifies && w.presigRequest !== 'none')),
     counterpartyLegClaimed:
       role === 'xtmSeller'
         ? l2?.spent?.by === 'xtmSeller'
@@ -290,7 +350,14 @@ function l2Valid(cfg: ModelConfig, w: World, tx: Pending, at: number): boolean {
   switch (tx.kind) {
     case 'claim':
       if (l2.variant === 'wrongLock') return false;
-      if (cfg.profile === 'sha256-stock-htlc' && cfg.claimLeafDeadline) return epoch < l2.escrowEpoch;
+      if (cfg.profile === 'sha256-stock-htlc' && cfg.claimLeafDeadline) {
+        if (tx.by === adversaryOf(cfg)) {
+          // Pinned when the escrow's shard group first prepares it, which the claimant can make its broadcast.
+          const pinnedBefore = epochAtHeight(cfg.timing, tx.at, w.slack) < l2.escrowEpoch;
+          return pinnedBefore && at <= heldClaimDeadline(cfg, w, l2.escrowEpoch);
+        }
+        return epoch < l2.escrowEpoch;
+      }
       return true;
     case 'refund':
       return epoch >= l2.escrowEpoch;
@@ -325,8 +392,17 @@ function applySpend(w: World, leg: 'l1' | 'l2', tx: Pending, at: number): World 
 function resolvePending(cfg: ModelConfig, w0: World, adversary: SwapRole | null, griefing: boolean): { world: World; log: string[] }[] {
   const out: { world: World; log: string[] }[] = [];
   const h = w0.h;
+  const ptlc = isPtlcLike(cfg.profile);
+  const isAdversaryClaim = (tx: Pending) => adversary !== null && tx.by === adversary && tx.kind === 'claim';
+  // An admitted claim of the adversary's holds the escrow locked while it waits: every honest spend of it is held off.
+  const heldByClaim = (w: World, tx: Pending) =>
+    adversary !== null &&
+    tx.by !== adversary &&
+    tx.kind !== 'fund' &&
+    w.l2Pending.some((p) => isAdversaryClaim(p) && l2Valid(cfg, w, p, h));
   const blocked = (w: World, tx: Pending) =>
-    griefing && adversary !== null && tx.by !== adversary && tx.kind !== 'fund' && escrowGriefable(cfg, w);
+    heldByClaim(w, tx) ||
+    (griefing && adversary !== null && tx.by !== adversary && tx.kind !== 'fund' && escrowGriefable(cfg, w));
   const l1Deadline = (tx: Pending) => tx.at + cfg.timing.l1MineDelayBlocks;
   const l2Deadline = (tx: Pending) => tx.at + cfg.timing.l2CommitDelayBlocks;
 
@@ -342,6 +418,8 @@ function resolvePending(cfg: ModelConfig, w0: World, adversary: SwapRole | null,
         next = { ...next, l1: { variant, minedAt: h, closeHeight, spent: null } };
       } else {
         next = applySpend(next, 'l1', tx, h);
+        // ptlc: the swap (and RFC-0310's lapse) carries t; once mined, everyone can read it.
+        if (ptlc && (tx.kind === 'claim' || tx.kind === 'lapse')) next = { ...next, secretPublic: true };
       }
       return { world: next, log: `h${h} L1 mined ${tx.by} ${tx.kind}` };
     }
@@ -355,6 +433,8 @@ function resolvePending(cfg: ModelConfig, w0: World, adversary: SwapRole | null,
       next = { ...next, l2: { variant, minedAt: h, escrowEpoch, spent: null } };
     } else {
       next = applySpend(next, 'l2', tx, h);
+      // sha: the claim's witness carries s; once committed, everyone can read it.
+      if (!ptlc && tx.kind === 'claim') next = { ...next, secretPublic: true };
     }
     return { world: next, log: `h${h} L2 committed ${tx.by} ${tx.kind}` };
   };
@@ -366,7 +446,8 @@ function resolvePending(cfg: ModelConfig, w0: World, adversary: SwapRole | null,
     });
     w.l2Pending.forEach((tx, index) => {
       if (h >= tx.at && l2Valid(cfg, w, tx, h) && !blocked(w, tx)) {
-        candidates.push({ leg: 'l2', index, forced: h >= l2Deadline(tx) });
+        // The adversary decides when — and whether — its own prepared claim completes.
+        candidates.push({ leg: 'l2', index, forced: !isAdversaryClaim(tx) && h >= l2Deadline(tx) });
       }
     });
     for (const c of candidates) {
@@ -387,7 +468,7 @@ function resolvePending(cfg: ModelConfig, w0: World, adversary: SwapRole | null,
         dropLog.push(`h${h} L2 ${tx.by} ${tx.kind} held off by a lock`);
         return true;
       }
-      const keep = h < l2Deadline(tx);
+      const keep = isAdversaryClaim(tx) ? l2Valid(cfg, w, tx, h + 1) : h < l2Deadline(tx);
       if (!keep) dropLog.push(`h${h} L2 refused ${tx.by} ${tx.kind}`);
       return keep;
     });
@@ -422,19 +503,30 @@ function applyHonest(cfg: ModelConfig, w: World, role: SwapRole, action: Submari
       });
     case 'FUND_L2':
       return addPending(withJournal(w, role, { l2FundingBroadcast: true }), 'l2', { kind: 'fund', by: role, at: w.h, variant: 'agreed' });
+    case 'REQUEST_PRESIG':
+      return withJournal({ ...w, presigRequest: 'valid' }, role, { presigRequested: true });
     case 'SEND_PRESIG':
-      return withJournal({ ...w, presig: 'valid' }, role, { presigSent: true });
+      return withJournal(
+        { ...w, presig: 'valid', presignedUnverified: w.presignedUnverified || w.presigRequest !== 'valid' },
+        role,
+        { presigSent: true },
+      );
     case 'RELEASE_PREIMAGE':
       return withJournal({ ...w, preimage: 'valid' }, role, { preimageReleased: true });
     case 'BROADCAST_L1_CLAIM': {
-      const revealed = ptlc ? { ...w, secretPublic: true } : w;
-      return addPending(withJournal(revealed, role, { revealed: ptlc || w.journal[role].revealed }), 'l1', { kind: 'claim', by: role, at: w.h });
+      const revealed = ptlc ? withJournal({ ...w, secretSeen: true }, role, { revealed: true, revealAcknowledged: true }) : w;
+      return addPending(revealed, 'l1', { kind: 'claim', by: role, at: w.h });
     }
     case 'LAPSE':
-      return addPending(withJournal({ ...w, secretPublic: true }, role, { revealed: true }), 'l1', { kind: 'lapse', by: role, at: w.h });
+      return addPending(withJournal({ ...w, secretSeen: true }, role, { revealed: true, revealAcknowledged: true }), 'l1', {
+        kind: 'lapse',
+        by: role,
+        at: w.h,
+      });
     case 'BROADCAST_L2_CLAIM': {
-      const revealed = ptlc ? w : { ...w, secretPublic: true };
-      return addPending(withJournal(revealed, role, { revealed: !ptlc || w.journal[role].revealed }), 'l2', { kind: 'claim', by: role, at: w.h });
+      const seen = { ...w, claimSeen: { ...w.claimSeen, [role]: true } };
+      const revealed = ptlc ? seen : withJournal({ ...seen, secretSeen: true }, role, { revealed: true, revealAcknowledged: true });
+      return addPending(revealed, 'l2', { kind: 'claim', by: role, at: w.h });
     }
     case 'BROADCAST_L1_REFUND':
       return addPending(w, 'l1', { kind: 'refund', by: role, at: w.h });
@@ -443,9 +535,13 @@ function applyHonest(cfg: ModelConfig, w: World, role: SwapRole, action: Submari
   }
 }
 
-function honestStep(cfg: ModelConfig, w: World, role: SwapRole): { world: World; log: string[] } {
+/**
+ * The honest party's step. Every outcome is returned: for the secret-revealing Ootle claim, a crash may also fall
+ * after its intent is persisted and before it is broadcast (once per run, to bound the branching).
+ */
+function honestStep(cfg: ModelConfig, w: World, role: SwapRole): { world: World; log: string[] }[] {
   if (cfg.offline !== null && w.h >= cfg.offline.from && w.h < cfg.offline.to && cfg.honest !== 'both') {
-    return { world: w, log: [] };
+    return [{ world: w, log: [] }];
   }
   const observation = observe(cfg, w, role);
   const actions: (SubmarineAction | 'LAPSE')[] = decideSubmarineActions({
@@ -468,13 +564,21 @@ function honestStep(cfg: ModelConfig, w: World, role: SwapRole): { world: World;
   ) {
     actions.push('LAPSE');
   }
-  let world = w;
-  const log: string[] = [];
+  let outcomes: { world: World; log: string[] }[] = [{ world: w, log: [] }];
   for (const action of actions) {
-    world = applyHonest(cfg, world, role, action);
-    log.push(`h${w.h} ${role} (honest) ${action}`);
+    const crashable =
+      action === 'BROADCAST_L2_CLAIM' && cfg.profile === 'sha256-stock-htlc' && role === 'xtmSeller' && cfg.honest !== 'both';
+    outcomes = outcomes.flatMap(({ world, log }) => {
+      const done = { world: applyHonest(cfg, world, role, action), log: [...log, `h${w.h} ${role} (honest) ${action}`] };
+      if (!crashable || world.crashed) return [done];
+      const crashed = {
+        world: withJournal({ ...world, crashed: true }, role, { revealed: true }),
+        log: [...log, `h${w.h} ${role} (honest) records ${action}, then crashes before broadcasting it`],
+      };
+      return [done, crashed];
+    });
   }
-  return { world, log };
+  return outcomes;
 }
 
 /** Every single move the adversary may make at this height (including none). */
@@ -496,12 +600,14 @@ function adversaryMoves(cfg: ModelConfig, w: World, role: SwapRole): { world: Wo
       add({ ...w, presig: 'invalid' }, 'sends an invalid pre-signature');
     }
     if (w.l1 !== null && w.l1.spent === null) {
-      if (!ptlc && w.secretPublic) add(addPending(w, 'l1', { kind: 'claim', by: role, at: w.h }), 'claims L1 with the preimage');
+      if (!ptlc && knowsSecret(cfg, w, role)) {
+        add(addPending(w, 'l1', { kind: 'claim', by: role, at: w.h }), 'claims L1 with the preimage');
+      }
       if (ptlc && w.preimage === 'valid') {
-        add(addPending({ ...w, secretPublic: true }, 'l1', { kind: 'claim', by: role, at: w.h }), 'broadcasts the L1 swap (reveals t)');
+        add(addPending({ ...w, secretSeen: true }, 'l1', { kind: 'claim', by: role, at: w.h }), 'broadcasts the L1 swap (reveals t)');
       }
       if (cfg.profile === 'rfc0310-as-written') {
-        add(addPending({ ...w, secretPublic: true }, 'l1', { kind: 'lapse', by: role, at: w.h }), 'broadcasts the lapse (reveals t)');
+        add(addPending({ ...w, secretSeen: true }, 'l1', { kind: 'lapse', by: role, at: w.h }), 'broadcasts the lapse (reveals t)');
       }
     }
     if (w.l2 !== null && w.l2.spent === null) {
@@ -522,8 +628,18 @@ function adversaryMoves(cfg: ModelConfig, w: World, role: SwapRole): { world: Wo
       add({ ...w, preimage: 'valid' }, 'releases the pre-image');
       add({ ...w, preimage: 'invalid' }, 'sends a wrong pre-image');
     }
-    if (w.l2 !== null && w.l2.spent === null && (!ptlc || (w.secretPublic && w.presig === 'valid'))) {
-      add(addPending(!ptlc ? { ...w, secretPublic: true } : w, 'l2', { kind: 'claim', by: role, at: w.h }), 'broadcasts the escrow claim');
+    if (ptlc && w.l2 !== null && w.presigRequest === 'none') {
+      add({ ...w, presigRequest: 'valid' }, 'asks for a pre-signature over the agreed claim');
+      add({ ...w, presigRequest: 'malicious' }, 'asks for a pre-signature over a claim with extra instructions');
+    }
+    if (
+      w.l2 !== null &&
+      w.l2.spent === null &&
+      !w.l2Pending.some((p) => p.by === role && p.kind === 'claim') &&
+      (!ptlc || (knowsSecret(cfg, w, role) && w.presig === 'valid'))
+    ) {
+      const seen = { ...w, claimSeen: { ...w.claimSeen, [role]: true }, secretSeen: w.secretSeen || !ptlc };
+      add(addPending(seen, 'l2', { kind: 'claim', by: role, at: w.h }), 'broadcasts the escrow claim');
     }
     if (w.l1 !== null && w.l1.spent === null) add(addPending(w, 'l1', { kind: 'refund', by: role, at: w.h }), 'broadcasts the L1 refund');
   }
@@ -543,7 +659,8 @@ function terminalOwner(cfg: ModelConfig, w: World, leg: 'l1' | 'l2', adversary: 
     if (l1.spent !== null) return l1.spent.how === 'refund' ? 'xtmSeller' : 'tariSeller';
     const sellerCan = l1Valid(cfg, w, { kind: 'refund', by: 'xtmSeller', at }, at);
     const buyerCan =
-      (isPtlcLike(cfg.profile) ? w.preimage === 'valid' : w.secretPublic) && l1Valid(cfg, w, { kind: 'claim', by: 'tariSeller', at }, at)
+      (isPtlcLike(cfg.profile) ? w.preimage === 'valid' : knowsSecret(cfg, w, 'tariSeller')) &&
+      l1Valid(cfg, w, { kind: 'claim', by: 'tariSeller', at }, at)
         ? true
         : l1Valid(cfg, w, { kind: 'lapse', by: 'tariSeller', at }, at);
     return arbitrate({ xtmSeller: sellerCan, tariSeller: buyerCan }, adversary, honestCanAct);
@@ -551,9 +668,10 @@ function terminalOwner(cfg: ModelConfig, w: World, leg: 'l1' | 'l2', adversary: 
   const l2 = w.l2;
   if (l2 === null) return 'unfunded';
   if (l2.spent !== null) return l2.spent.how === 'claim' ? 'xtmSeller' : 'tariSeller';
+  const heldClaim = w.l2Pending.some((p) => p.by === 'xtmSeller' && p.kind === 'claim' && l2Valid(cfg, w, p, at));
   const claimable =
-    (isPtlcLike(cfg.profile) ? w.secretPublic && w.presig === 'valid' : true) &&
-    l2Valid(cfg, w, { kind: 'claim', by: 'xtmSeller', at }, at) &&
+    (isPtlcLike(cfg.profile) ? knowsSecret(cfg, w, 'xtmSeller') && w.presig === 'valid' : true) &&
+    (heldClaim || l2Valid(cfg, w, { kind: 'claim', by: 'xtmSeller', at }, at)) &&
     // A claim the adversary can hold off forever cannot be counted on.
     !(adversary === 'tariSeller' && escrowGriefable(cfg, w));
   const refundable =
@@ -588,6 +706,7 @@ function judge(cfg: ModelConfig, w: World): string | null {
     const fair = xtm === 'xtmSeller' || (tari === 'xtmSeller' && w.l2?.variant !== 'lowValue');
     if (!fair) return `xtmSeller funded and lost: XTM went to ${xtm}, TARI to ${tari} (escrow ${w.l2?.variant ?? 'never funded'})`;
   }
+  if (cfg.honest === 'tariSeller' && w.presignedUnverified) return 'tariSeller pre-signed a claim it had not verified';
   if (cfg.honest === 'tariSeller' && w.journal.tariSeller.l2FundingBroadcast) {
     const fair = tari === 'tariSeller' || (xtm === 'tariSeller' && w.l1?.variant !== 'lowValue');
     if (!fair) return `tariSeller funded and lost: TARI went to ${tari}, XTM to ${xtm} (L1 output ${w.l1?.variant ?? 'never funded'})`;
@@ -624,20 +743,19 @@ export function exploreSubmarineSwap(cfg: ModelConfig): ModelOutcome {
     const griefChoices = adversary !== null && escrowGriefable(cfg, w) ? [false, true] : [false];
     for (const griefing of griefChoices) {
       for (const resolved of resolvePending(cfg, w, adversary, griefing)) {
-        let world = resolved.world;
-        const log = [...resolved.log];
         const honestRoles: SwapRole[] = cfg.honest === 'both' ? ['xtmSeller', 'tariSeller'] : [cfg.honest];
+        let branches: { world: World; log: string[] }[] = [{ world: resolved.world, log: [...resolved.log] }];
         for (const role of honestRoles) {
-          const step = honestStep(cfg, world, role);
-          world = step.world;
-          log.push(...step.log);
+          branches = branches.flatMap((b) => honestStep(cfg, b.world, role).map((s) => ({ world: s.world, log: [...b.log, ...s.log] })));
         }
-        const moves = adversary === null ? [{ world, log: '', griefing: false }] : adversaryMoves(cfg, world, adversary);
-        for (const move of moves) {
-          // A move's grief applies to the next resolution; the explored grief choice above already covers it.
-          const next = { ...move.world, h: move.world.h + 1 };
-          const entry = [...log, ...(move.log && !move.log.endsWith('waits') ? [move.log] : [])];
-          if (!visit(next, entry.length ? [...trace, ...entry] : trace)) return false;
+        for (const { world, log } of branches) {
+          const moves = adversary === null ? [{ world, log: '', griefing: false }] : adversaryMoves(cfg, world, adversary);
+          for (const move of moves) {
+            // A move's grief applies to the next resolution; the explored grief choice above already covers it.
+            const next = { ...move.world, h: move.world.h + 1 };
+            const entry = [...log, ...(move.log && !move.log.endsWith('waits') ? [move.log] : [])];
+            if (!visit(next, entry.length ? [...trace, ...entry] : trace)) return false;
+          }
         }
       }
     }
@@ -653,6 +771,11 @@ export function exploreSubmarineSwap(cfg: ModelConfig): ModelOutcome {
       l1Pending: [],
       l2Pending: [],
       secretPublic: false,
+      secretSeen: false,
+      claimSeen: { xtmSeller: false, tariSeller: false },
+      presigRequest: 'none',
+      presignedUnverified: false,
+      crashed: false,
       preimage: 'none',
       presig: 'none',
       journal: { xtmSeller: EMPTY_JOURNAL, tariSeller: EMPTY_JOURNAL },
