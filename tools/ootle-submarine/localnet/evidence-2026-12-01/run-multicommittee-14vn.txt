@@ -1,0 +1,59 @@
+work dir: <work-dir>
+vn1: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn2: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn3: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn4: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn5: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn6: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn7: epoch 7 shard group {'end_inclusive': 128, 'start': 1} committees 2 members 7
+vn8: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+vn9: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+vn10: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+vn11: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+vn12: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+vn13: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+vn14: epoch 7 shard group {'end_inclusive': 256, 'start': 129} committees 2 members 7
+== SHA profile: fund → verify → claim with the preimage before E → TARI seller reads the preimage
+   epoch 7; escrow epoch E = 11
+   fund escrow: a2c0255d11be9189a1af909dd9ef3c460499c53a6ad2cc527bbd33a16d1ef94c → Commit (epoch Epoch(7), fees 20000)
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   claim (hash lock, max_epoch E−1): 640c15cf65ab617981c2208fe5e6e9464a92620595bded9d35a580986807ef34 → Commit (epoch Epoch(8), fees 20000)
+   TARI seller read the preimage from the committed claim: sha256 matches the L1 HTLC's hash ✓
+OK
+== Refusals, timeout and refund, with a restart between funding and refund
+   escrow epoch E = 12
+   fund escrow: 3faae9ece91c25f2bab4ff8824f6b20b075d44e4f86da7fb9804959fb0570422 → Commit (epoch Epoch(8), fees 20000)
+   stopping after funding (state saved); run the same command again to resume
+OK
+== Refusals, timeout and refund, with a restart between funding and refund
+   resuming from <work-dir>/state_refund.json
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   early refund refused ✓ (early refund: TransactionRejected { tx_id: TransactionId([98, 229, 28, 97, 81, 168, 54, 195, 151, 152, 97, 132, 105, 40, 252, 178, 93, 73, 235, 240, 190, 188, 200, 17, 208, 191, 164, 229, 54, 189, 48, 176]), reason: "Foreign shard group (129-256) decided to abort: LockInputsFailed" })
+   claim by a key other than the claimant's refused ✓ (claim by another key: IndexerClientError(ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions" }, details: Some("Bad request: Invalid transaction: Transaction validation error: Current epoch (Epoch(12)) is greater than maximum epoch (Epoch(11)) required for transaction") }))
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   epoch 13 (waited for 13)
+   claim after E refused ✓ (late claim: IndexerClientError(ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions" }, details: Some("Bad request: Invalid transaction: Transaction validation error: Current epoch (Epoch(12)) is greater than maximum epoch (Epoch(11)) required for transaction") }))
+   refund from E: 900a8b35a39d293182ff758eea1e3db1929b89f59490c1b2383617345d532c56 → Commit (epoch Epoch(12), fees 20000)
+   a second refund is refused: the escrow is spent ✓ (second refund: TransactionRejected { tx_id: TransactionId([63, 56, 245, 200, 111, 177, 177, 139, 201, 76, 232, 192, 122, 191, 155, 18, 142, 189, 156, 217, 66, 2)
+OK
+== PTLC profile: fund → claim pre-signed only after it verifies → completed with t → t recovered
+   fund escrow: b84860b3cf4418d1a7134bbb7825ed7d73562ad42b6ae485346d405603f9922f → Commit (epoch Epoch(16), fees 20000)
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   tariSeller verified the claim exactly; pre-signing
+   adaptor claim: d072a4749ee9946f2614fccb2716d105eaece5d21440ab22f6138b3f287e494a → Commit (epoch Epoch(17), fees 20000)
+   t recovered from the committed claim's signature ✓
+OK
+vn1 consensus: epoch 17 height 11 state Running
+vn2 consensus: epoch 17 height 11 state Running
+vn3 consensus: epoch 17 height 11 state Running
+vn4 consensus: epoch 17 height 11 state Running
+vn5 consensus: epoch 17 height 11 state Running
+vn6 consensus: epoch 17 height 11 state Running
+vn7 consensus: epoch 17 height 11 state Running
+vn8 consensus: epoch 17 height 6 state Running
+vn9 consensus: epoch 17 height 6 state Running
+vn10 consensus: epoch 17 height 6 state Running
+vn11 consensus: epoch 17 height 6 state Running
+vn12 consensus: epoch 17 height 6 state Running
+vn13 consensus: epoch 17 height 6 state Running
+vn14 consensus: epoch 17 height 6 state Running

@@ -1,0 +1,12 @@
+19:47:18 swap set up: TARI_TO_XTM, xtmSeller = wallet B, tariSeller = wallet A
+19:47:18 [h765 e76] xtmSeller FUND_L1: HTLC funded: output da7f71b2dc15f050…, tx 8273935203721862564
+19:47:31 [h768 e76] tariSeller FUND_L2: escrow funded at E = 134: tx 3d652ef38e4371ae…
+19:47:31 stopping after FUND_L2 (journal saved); run again to resume
+19:47:31 summary {"direction":"TARI_TO_XTM","scenario":"complete","settled":false,"l1":{"output":"da7f71b2dc15f050328427b368fa026b4ea0bbed79cc93f249731bf6c1ef2517","state":"OUTPUT","spentBy":null,"confirmations":3},"l2":{"escrow":"unspent","validator":"Up","indexerProof":{"state":"Up","verified":true}},"l1Txs":{"fund":"8273935203721862564","claim":null,"refund":null},"l2Txs":{"fund":"3d652ef38e4371ae581c64950efa0fa558abb8e5fca6efc4df4a2b167315864e","claim":null,"refund":null},"balances":{"xtmSeller":{"available":"166169154783","pendingIncoming":"18462653277","pendingOutgoing":"18462654037","timelocked":"0"},"tariSeller":{"available":"13934680879096","pendingIncoming":"55351166737","pendingOutgoing":"0","timelocked":"0"}}}
+---- restarting the Minotari base node and the Ootle validator node + indexer ----
+ootle validator + indexer up (hybrid oracle on the Minotari localnet)
+---- resuming swap2 from its journals ----
+19:48:45 [h768 e76] xtmSeller BROADCAST_L2_CLAIM: escrow claimed (preimage revealed): tx 35181fabb21bd641…
+19:48:46 tariSeller: read the preimage from the committed escrow claim 35181fabb21bd641…
+19:48:46 [h769 e76] tariSeller BROADCAST_L1_CLAIM: L1 HTLC claimed with the preimage: tx 3119583591788266917
+19:48:47 summary {"direction":"TARI_TO_XTM","scenario":"complete","settled":true,"l1":{"output":"da7f71b2dc15f050328427b368fa026b4ea0bbed79cc93f249731bf6c1ef2517","state":"SPENT","spentBy":"CLAIM","confirmations":3},"l2":{"escrow":"spent","validator":"Down","indexerProof":{"state":"Down","verified":true}},"l1Txs":{"fund":"8273935203721862564","claim":"3119583591788266917","refund":null},"l2Txs":{"fund":"3d652ef38e4371ae581c64950efa0fa558abb8e5fca6efc4df4a2b167315864e","claim":"35181fabb21bd641fed821d9d16e2d5d09fc4e6322c599d98df45db77a561084","refund":null},"balances":{"xtmSeller":{"available":"184629808060","pendingIncoming":"0","pendingOutgoing":"2000000","timelocked":"0"},"tariSeller":{"available":"14008482402058","pendingIncoming":"55352971373","pendingOutgoing":"0","timelocked":"0"}}}

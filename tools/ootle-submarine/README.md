@@ -47,7 +47,7 @@ multi-committee network, and the Minotari leg (see below).
 manager forms ⌊N / 7⌋ committees, so the oracle file's shard groups alone do not split a smaller set): the same three
 scenarios pass; funding, the refund and the adaptor claim run as cross-committee transactions (prepare, foreign pledges,
 LocalAccept/AllAccept on both committees), and every member of each committee ends at the same height
-(`localnet/evidence-2026-12-01/run-multicommittee-14vn.log`, `multicommittee-transaction-placement.txt`). The
+(`localnet/evidence-2026-12-01/run-multicommittee-14vn.txt`, `multicommittee-transaction-placement.txt`). The
 single-committee `run-localnet.sh` stays the separate regression.
 
 **Single steps for an orchestrator** (`ootle-submarine-localnet <indexer> step …`, JSON on stdout): `new-key`,

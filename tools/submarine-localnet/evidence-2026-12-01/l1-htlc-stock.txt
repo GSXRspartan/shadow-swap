@@ -1,0 +1,17 @@
+19:27:05 == HTLC claim
+19:27:06 A funded output a1f206d9be0fd1ff… (tx 3949407787174395049) at tip 27
+19:27:10 ✓ the HTLC on chain locks on SHA-256 of the preimage the wallet returned
+19:27:10 ✓ the HTLC's claim branch pays B's address spend key
+19:27:10 ✓ refund height 747 = funding tip + 720, within the window a stock wallet sets
+19:27:10   stock wallet: minimum value promise on the HTLC output = 0 (the amount is not provable from chain)
+19:27:10 B claimed (tx 653679744965802938)
+19:27:14 ✓ the base node reports the HTLC spent (3 confirmations), and not by A's refund
+19:27:14 == HTLC refund, with a wallet restart
+19:27:15 ✓ a refund before height 753 is refused ({"refused":"The wallet refused the refund: Output manager storage error: `Unexpected result: `Could not retrieve unspent output: 2eab8622d70799139fe99808d6cc635)
+19:27:15 restarting wallet A (its HTLC is recovered from the wallet database)
+19:27:46 also restarting the base node
+19:27:54 mining 720 blocks to the refund height 753
+19:28:09 A refunded (tx 7383265248059378022) at tip 754
+19:28:13 ✓ the base node reports the HTLC spent by A's own refund transaction (3 confirmations)
+19:28:13 balances {"A":{"available":"13731725854723","pendingIncoming":"55353201138","pendingOutgoing":"1500000","timelocked":"0"},"B":{"available":"184629809235","pendingIncoming":"0","pendingOutgoing":"0","timelocked":"0"}}
+19:28:13 OK

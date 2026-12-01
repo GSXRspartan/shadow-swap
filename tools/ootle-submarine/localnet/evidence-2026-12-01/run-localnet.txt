@@ -1,0 +1,31 @@
+work dir: <work-dir>
+== SHA profile: fund → verify → claim with the preimage before E → TARI seller reads the preimage
+   epoch 2; escrow epoch E = 6
+   fund escrow: ab724046850cec0c2a70f8600afe0264a14cf830e4f60c4deac64455f41e0c68 → Commit (epoch Epoch(2), fees 20000)
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   claim (hash lock, max_epoch E−1): 1b12dd1782d29fd56a8cb454088ab235c6fb1a8c28bfb63b3117e592e212ada5 → Commit (epoch Epoch(3), fees 20000)
+   TARI seller read the preimage from the committed claim: sha256 matches the L1 HTLC's hash ✓
+OK
+== Refusals, timeout and refund, with a restart between funding and refund
+   escrow epoch E = 7
+   fund escrow: 5374007ad6f81bdebc185e1bb272015577f0916dabe5ae14e2289afe8fb5de68 → Commit (epoch Epoch(3), fees 20000)
+   stopping after funding (state saved); run the same command again to resume
+OK
+== Refusals, timeout and refund, with a restart between funding and refund
+   resuming from <work-dir>/state_refund.json
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   early refund refused ✓ (early refund: IndexerClientError(ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions" }, details: Some("Bad request: Invalid transaction: Transaction validation error: Transaction 676bc9fb9fe6be4c936f4049a346dc4f2d553a5445ceccdc74b1c547919a4f49 declares stealth output utxo_0101010101010101010101010101010101010101010101010101010101010101_0ee339e876dc5315a863e41a41239961dd60bfdc201f4d38d60386d42873d331 as an input but cannot spend it: every top-level spend of the output is refuted: the revealed leaf does not hold. Only a transaction that can spend a stealth TARI output may lock it.") }))
+   claim by a key other than the claimant's refused ✓ (claim by another key: IndexerClientError(ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions" }, details: Some("Bad request: Invalid transaction: Transaction validation error: Transaction 3226192d8accaa98ea9183c75b0ede120c5400a1e7be3eff8f4d09365329c15d declares stealth output utxo_0101010101010101010101010101010101010101010101010101010101010101_0ee339e876dc5315a863e41a41239961dd60bfdc201f4d38d60386d42873d331 as an input but cannot spend it: every top-level spend of the output is refuted: the revealed leaf does not hold. Only a transaction that can spend a stealth TARI output may lock it.") }))
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   epoch 8 (waited for 8)
+   claim after E refused ✓ (late claim: IndexerClientError(ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions" }, details: Some("Bad request: Invalid transaction: Transaction validation error: Current epoch (Epoch(7)) is greater than maximum epoch (Epoch(6)) required for transaction") }))
+   refund from E: 3d2fa22ce75604d09a3f6f67526c01af51f0ae1a7d38fec1e9beec14325870d3 → Commit (epoch Epoch(7), fees 20000)
+   a second refund is refused: the escrow is spent ✓ (second refund: TransactionRejected { tx_id: TransactionId([8, 196, 66, 207, 159, 59, 4, 111, 203, 149, 186, 146, 135, 67, 207, 135, 46, 7, 170, 196, 22, 220, 33)
+OK
+== PTLC profile: fund → claim pre-signed only after it verifies → completed with t → t recovered
+   fund escrow: c7ad794dfa465f67457d91ea8123e4c25ce22b3651426af220fcfc704329e470 → Commit (epoch Epoch(11), fees 20000)
+   escrow on chain: id = commitment of (transcript mask, 10000000 µT), authorization = KeyAndScript(unspendable, agreed root) ✓
+   tariSeller verified the claim exactly; pre-signing
+   adaptor claim: 1b4b16fb699646cbe510b1c88d6be942ee0e323d576fd9446a5dae3b039d5c83 → Commit (epoch Epoch(12), fees 20000)
+   t recovered from the committed claim's signature ✓
+OK
