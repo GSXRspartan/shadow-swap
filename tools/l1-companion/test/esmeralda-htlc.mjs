@@ -604,7 +604,7 @@ async function runNetworkGate(companion, raw) {
   console.log(`  Network byte:               0x${networkByte.toString(16).padStart(2, '0')} → ${networkName ?? '(unknown)'}`);
   console.log(`\n  IMPORTANT: The faucet at https://testnet-faucet.supportxtm.com/ requires`);
   console.log(`  your Tari address in base58 or emoji ID format, NOT the raw hex above.`);
-  console.log(`  Copy your address from: Tari Universe Desktop → Receive → copy address string.\n`);
+  console.log(`  Copy your address from your dedicated test wallet (use interactive mode or wallet startup logs — do NOT use a Tari Universe Desktop address).\n`);
 
   // Hard stop: mainnet wallet
   if (networkName === 'mainnet') {
@@ -759,11 +759,11 @@ async function main() {
     console.log('    T12  Use --observe=<hash> for existing output; check timelock');
     console.log('    T13  ClaimHtlcRefundTransaction after 720 blocks (~24 h)\n');
     console.log('  Prerequisites:');
-    console.log('    1. Tari Universe Desktop running (walletd at 127.0.0.1:18143)');
-    console.log('    2. Base node at 127.0.0.1:18142 (or embedded in Universe Desktop)');
+    console.log('    1. Dedicated test wallet (minotari_console_wallet) running (walletd at 127.0.0.1:18143)');
+    console.log('    2. Base node at 127.0.0.1:18142');
     console.log('    3. Wallet funded with ≥ 0.21 tXTM from faucet:');
     console.log('       https://testnet-faucet.supportxtm.com/');
-    console.log('       Copy address from Tari Universe Desktop in base58/emoji format\n');
+    console.log('       Copy address from dedicated test wallet (see windows-setup.ps1 Step 8 or --dry-run output)\n');
     console.log('  CONSENSUS_UNSAFE note:');
     console.log('    This runner calls companion.mjs directly (not through the bridge).');
     console.log("    The bridge's CONSENSUS_UNSAFE gate remains active for Esmeralda.");
@@ -888,7 +888,7 @@ async function main() {
       console.error(`  Needed:    ${needed} μT (${formatMicro(needed)})`);
       console.error(`\n  Fund this address at the Esmeralda faucet:`);
       console.error(`  https://testnet-faucet.supportxtm.com/`);
-      console.error(`  Copy your address from Tari Universe Desktop in base58/emoji format.`);
+      console.error(`  Copy address from dedicated test wallet (see windows-setup.ps1 Step 8 or --dry-run output).`);
       rec('balance-gate', 'FAIL', { available: bal.available, needed: String(needed) });
       report.overallResult = 'FAIL';
       return exitCode('FAIL');
