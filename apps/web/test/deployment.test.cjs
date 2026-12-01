@@ -859,3 +859,35 @@ test('cross-layer: the escrow template is never mistaken for a pool template', (
   assert.equal(deployment.isTrustedPoolTemplate(recorded, addr), false);
   assert.equal(deployment.isTrustedRevealedPoolTemplate(recorded, addr), false);
 });
+
+// ---------------------------------------------------------------------------
+// Submarine swaps: native XTM <-> TARI, gated on stealth input lock admission
+// ---------------------------------------------------------------------------
+
+test('submarine: no shipped deployment claims stealth input lock admission', () => {
+  for (const [network, generation] of [
+    ['esmeralda', 'PRE_V048_RESET'],
+    ['esmeralda', 'V049_RESET'],
+  ]) {
+    const d = deployment.deploymentFor(network, generation);
+    assert.equal(d.stealthInputLockAdmission, false, `${network}/${generation}`);
+    const verdict = deployment.submarineSwapAvailability(d, { experimentalSubmarineSwaps: true });
+    assert.equal(verdict.available, false);
+    assert.equal(verdict.kind, 'CONSENSUS_UNSAFE', 'enabling the flag cannot override consensus');
+  }
+});
+
+test('submarine: off by default even where consensus would allow it, and never on mainnet', () => {
+  const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  const capable = { ...v049, stealthInputLockAdmission: true };
+  assert.equal(deployment.submarineSwapAvailability(capable).kind, 'EXPERIMENTAL_DISABLED');
+  assert.deepEqual(deployment.submarineSwapAvailability(capable, { experimentalSubmarineSwaps: true }), { available: true });
+  const mainnet = { ...capable, network: 'mainnet' };
+  assert.equal(deployment.submarineSwapAvailability(mainnet, { experimentalSubmarineSwaps: true }).kind, 'MAINNET_REFUSED');
+});
+
+test('submarine: the CrossLayerHtlc gate is unchanged by the new capability', () => {
+  const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  const recorded = { ...v049, stealthInputLockAdmission: true, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
+  assert.equal(deployment.crossLayerAvailability(recorded).kind, 'CONSENSUS_UNSAFE', 'a component escrow still needs authorityGatedLocks');
+});

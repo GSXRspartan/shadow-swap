@@ -1,5 +1,14 @@
 # Atomicity design decision: A (current), B (two-phase reservation), C (RFC-0310 adaptor)
 
+> **Update, 2026-12-01 — superseded by [`SUBMARINE_SWAP_PROTOCOL.md`](SUBMARINE_SWAP_PROTOCOL.md).** The settlement
+> design moved to a stealth TARI escrow (`KeyAndScript` with an unspendable key) and two profiles: the stock Minotari
+> SHA-256 HTLC, and RFC-0310's adaptor construction without its lapse path. Both depend on one consensus property,
+> *stealth input lock admission*, now implemented and measured against upstream's code (privately, not submitted).
+> Live trading remains disabled. **Correction to §2 below:** the "resource read/write" measurement used a generic
+> substate standing in for the TARI resource; since v0.57.0 consensus read-locks the stealth TARI resource whatever is
+> declared, so it is not a contention point for a TARI escrow on v0.57+ (it still is on v0.50.1 and for writable
+> resources). The contention point that remains is the escrow output itself.
+
 **Decision: keep live cross-layer trading disabled.** No design available today gives a defensible
 noncustodial two-way XTM/TARI exchange. The reason is measured, not argued: a counterparty can
 **deterministically abort the L2 claim** with a cheap transaction it is fully authorised to send,

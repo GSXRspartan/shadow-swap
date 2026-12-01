@@ -1,0 +1,116 @@
+{
+  "cases": [
+    {
+      "case": "stock: claim with preimage at 999",
+      "pass": true,
+      "result": "Ok(\"bce83f8ba5dd2fa572864c24ba1810f9522bc6004afe95877ac73241cafdab42\")"
+    },
+    {
+      "case": "stock: claim with preimage at 1000",
+      "pass": true,
+      "result": "Ok(\"bce83f8ba5dd2fa572864c24ba1810f9522bc6004afe95877ac73241cafdab42\")"
+    },
+    {
+      "case": "stock: claim with preimage at 101000",
+      "pass": true,
+      "result": "Ok(\"bce83f8ba5dd2fa572864c24ba1810f9522bc6004afe95877ac73241cafdab42\")"
+    },
+    {
+      "case": "stock: refund before the refund height",
+      "pass": true,
+      "result": "Err(\"VerifyFailed\")"
+    },
+    {
+      "case": "stock: refund at the refund height",
+      "pass": true,
+      "result": "Ok(\"d886641e16a1165d70fa89413c4129d56b15d5f44d2dd2b09823cd723487656a\")"
+    },
+    {
+      "case": "stock: wrong preimage before the refund height",
+      "pass": true,
+      "result": "Err(\"VerifyFailed\")"
+    },
+    {
+      "case": "ptlc: swap with t and pre-image below h1",
+      "pass": true,
+      "result": "Ok(\"6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae45\")"
+    },
+    {
+      "case": "ptlc: swap at h1",
+      "pass": true,
+      "result": "Err(\"NonUnitLengthStack\")"
+    },
+    {
+      "case": "ptlc: swap with the wrong t",
+      "pass": true,
+      "result": "Err(\"VerifyFailed\")"
+    },
+    {
+      "case": "ptlc: swap without the pre-image",
+      "pass": true,
+      "result": "Err(\"VerifyFailed\")"
+    },
+    {
+      "case": "ptlc: refund below h1",
+      "pass": true,
+      "result": "Err(\"StackUnderflow\")"
+    },
+    {
+      "case": "ptlc: refund at h1",
+      "pass": true,
+      "result": "Ok(\"2abbaf9343c09de9b63395414e298b3e30c1507b6be4a9e83e270e4fd1e6c435\")"
+    },
+    {
+      "case": "ptlc: refund long after h1",
+      "pass": true,
+      "result": "Ok(\"2abbaf9343c09de9b63395414e298b3e30c1507b6be4a9e83e270e4fd1e6c435\")"
+    },
+    {
+      "case": "rfc: swap below h1",
+      "pass": true,
+      "result": "Ok(\"6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae45\")"
+    },
+    {
+      "case": "rfc: refund in [h1, h2)",
+      "pass": true,
+      "result": "Ok(\"2abbaf9343c09de9b63395414e298b3e30c1507b6be4a9e83e270e4fd1e6c435\")"
+    },
+    {
+      "case": "rfc: refund at h2",
+      "pass": true,
+      "result": "Err(\"VerifyFailed\")"
+    },
+    {
+      "case": "rfc: lapse at h2",
+      "pass": true,
+      "result": "Ok(\"6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae45\")"
+    },
+    {
+      "case": "rfc: lapse long after h2",
+      "pass": true,
+      "result": "Ok(\"6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae45\")"
+    }
+  ],
+  "keys": {
+    "adaptor_T": "8ebb7fdb3b1abec425556daff1b08a1cfa10b1aa37a5da106ab23de26d4e604a",
+    "claim_K_B": "bce83f8ba5dd2fa572864c24ba1810f9522bc6004afe95877ac73241cafdab42",
+    "refund_K_A": "d886641e16a1165d70fa89413c4129d56b15d5f44d2dd2b09823cd723487656a",
+    "refund_K_Sa": "2abbaf9343c09de9b63395414e298b3e30c1507b6be4a9e83e270e4fd1e6c435",
+    "refund_point_T_a": "7e2da002ef8416c653a5da04e34a6805b379c49b6a025e1e067e18e554c1061e",
+    "swap_K_Sb": "6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae45"
+  },
+  "preimage_sha256": "60bf07c488aad18fda339df07e4fbc47b4f00be71711936f18d04d352ad01890",
+  "ptlc": {
+    "close_height": 2000,
+    "script_hex": "67d00f8561b37e8ebb7fdb3b1abec425556daff1b08a1cfa10b1aa37a5da106ab23de26d4e604a81b17a60bf07c488aad18fda339df07e4fbc47b4f00be71711936f18d04d352ad01890817e6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae45627e2abbaf9343c09de9b63395414e298b3e30c1507b6be4a9e83e270e4fd1e6c43563"
+  },
+  "rfc_as_written": {
+    "close_height": 2000,
+    "lapse_height": 2500,
+    "script_hex": "b367d00f85617e8ebb7fdb3b1abec425556daff1b08a1cfa10b1aa37a5da106ab23de26d4e604a81b17a60bf07c488aad18fda339df07e4fbc47b4f00be71711936f18d04d352ad01890817e6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae456267c41385617e7e2da002ef8416c653a5da04e34a6805b379c49b6a025e1e067e18e554c1061e817e2abbaf9343c09de9b63395414e298b3e30c1507b6be4a9e83e270e4fd1e6c435627e8ebb7fdb3b1abec425556daff1b08a1cfa10b1aa37a5da106ab23de26d4e604a817e6cb925752437368710235314963a2d23751898b536cab9b98a32bab56afeae456363"
+  },
+  "stock": {
+    "refund_height": 1000,
+    "script_hex": "b17a60bf07c488aad18fda339df07e4fbc47b4f00be71711936f18d04d352ad0189080617ebce83f8ba5dd2fa572864c24ba1810f9522bc6004afe95877ac73241cafdab426266e8077ed886641e16a1165d70fa89413c4129d56b15d5f44d2dd2b09823cd723487656a63"
+  }
+}
