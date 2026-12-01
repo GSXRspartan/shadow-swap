@@ -4,8 +4,10 @@
 but it is **not live anywhere**. It depends on one consensus property, *stealth input lock admission*, which no Ootle
 network enforces today, and on one wallet capability, creating a `KeyAndScript` output, which no upstream wallet offers.
 Fixes for both are implemented and tested against upstream's own code, privately, and have not been submitted. The
-Ootle leg is built by `tools/ootle-submarine` from upstream's crates and executed in upstream's engine; it has **not**
-run on Esmeralda or any live network (this environment cannot reach one, and no transaction was authorized). In the
+Ootle leg is built by `tools/ootle-submarine` from upstream's crates, executed in upstream's engine, and **run on a real
+local Ootle network** (validator node + indexer from the patched tree): fund, claim, read the secret back, refusals,
+timeout, refund and restart all behave as designed. It has **not** run on Esmeralda (this environment cannot reach it,
+and no transaction was authorized), and the Minotari leg has not run on any network. In the
 app, submarine swaps are refused on every network (`submarineSwapAvailability` → `CONSENSUS_UNSAFE`), behind an
 experimental flag that is off by default, and never offered on mainnet. Nothing was published, no funds moved, and no
 upstream contact was made.
@@ -253,7 +255,8 @@ is as specified. **Unresolved:** a proof beyond bounded exploration at scaled pa
 | `PayTo::KeyAndConditions` | **actual** upstream wallet crypto tests (46/46), `ootle-rs` builds |
 | Atomicity under adversarial schedules | model (scaled, exhaustive) |
 | Decision function, transcript, journal, driver, app gate | TypeScript unit tests |
-| Any Esmeralda transaction, any live wallet, any localnet run | **none** — Esmeralda's indexers are refused by this environment's network policy, and no live transaction was authorized |
+| Ootle leg on a real local network (validator node + indexer, patched tree, configured oracle): SHA fund → claim → preimage read from the committed claim; early refund and wrong-key claim **refused by the node's mempool**; restart between funding and refund; claim after `E` refused; refund from `E`; PTLC pre-sign after verification → claim → `t` recovered from chain | **actual** network (local, single committee; `tools/ootle-submarine/localnet/`) |
+| Esmeralda; the Minotari leg on any network; a multi-committee network | **none** — Esmeralda's indexers are refused by this environment's network policy, no live transaction was authorized, and Minotari's binaries were not built here |
 
 ## 8. Integration in Shadow Swap
 
@@ -293,10 +296,9 @@ LOCAL_VERIFICATION_REQUIRED, on the operator's machine (exact commands in `tools
    stealth_lock_admission`, `-p tari_ootle_wallet_crypto`, `-p tari_consensus --lib`, `-p consensus_tests`,
    `-p tari_engine --test shadow_swap_escrow`, and `cargo test --features private-lock-admission` in
    `tools/ootle-submarine` against that tree.
-2. **Localnet, both chains** (`tari_swarm_daemon` from the patched tree; devnet constants enable the rule): fund an
-   escrow with the tool, claim it (sha) after an L1 stock HTLC from a localnet console wallet, and separately let one
-   time out and refund; restart the driver between every step and check it resumes from its journal. Then name the
-   escrow from a second key and confirm the mempool and consensus refuse it.
+2. **Localnet.** The Ootle leg is done here (`tools/ootle-submarine/localnet/run-localnet.sh`, evidence beside it).
+   Remaining: the Minotari leg on a localnet (console wallet's stock HTLC → claim with the preimage read from the
+   committed Ootle claim; timeout → both refunds), and a multi-committee Ootle localnet.
 3. **Esmeralda, supervised, after explicit approval**: two operator test wallets, minimal value, every transaction
    shown and approved before it is sent, outcomes read back from two indexers (`IndexerTrust::Verify`). Without lock
    admission on Esmeralda the escrow can be held by a counterparty, so this is a mechanics check between wallets one
@@ -315,6 +317,11 @@ testers.
 **To mainnet:** all of the above proven on Esmeralda across both directions and failure drills; independent security
 review of the fix, the protocol and the code; a Minotari PTLC wallet path and the `rfc0310-ptlc` profile for privacy;
 mainnet activation of lock admission by upstream; and an explicit decision to lift the mainnet refusal in this app.
+
+**Observed on the local network.** An indexer's epoch can lead the validators' (a claim submitted when the indexer
+reported `E` was pinned at `E − 1` and correctly committed): deadlines are judged at the consensus pin, which is why
+the decisions keep epoch slack and an early refund is simply refused and retried. An indexer may serve a cached
+substate for up to its `substate_cache_max_serve_lag_secs`: whether the escrow is spent is decided by the validators.
 
 ## 11. Independent review (2026-12-01) and resolutions
 

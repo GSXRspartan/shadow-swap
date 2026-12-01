@@ -63,6 +63,31 @@ fn fresh_output(amount: u64, auth: SpendAuthorization) -> StealthOutputWitness {
     }
 }
 
+/// The stealth transfer that creates the escrow from `amount + fee` revealed TARI (a faucet or account bucket), with
+/// `fee` revealed again to `fee_receiver` so the same transaction can pay its fee from it. Its output carries the
+/// transcript mask, so its commitment is exactly [`Escrow::commitment`].
+pub fn escrow_funding_statement(
+    escrow: &Escrow,
+    fee: u64,
+    fee_receiver: RistrettoPublicKeyBytes,
+) -> Result<tari_template_lib_types::stealth::StealthTransferStatement, Error> {
+    let output = StealthOutputWitness {
+        witness: OutputWitness {
+            amount: escrow.amount,
+            mask: escrow.mask.clone(),
+            sender_public_nonce: RistrettoPublicKey::from_secret_key(&RistrettoSecretKey::random(&mut rand::rng())),
+            minimum_value_promise: 0,
+            encrypted_data: EncryptedData::try_from(vec![0; EncryptedData::min_size()]).expect("minimum size"),
+            resource_view_key: None,
+        },
+        auth: escrow.authorization(),
+        tag: UtxoTag::new(0),
+    };
+    let revealed = (fee > 0).then(|| RevealedOutput::new(Amount::from(fee), fee_receiver));
+    create_transfer_statement(std::iter::empty(), Amount::from(escrow.amount + fee), [&output], revealed)
+        .map_err(|e| Error::Build(e.to_string()))
+}
+
 /// Funds the escrow from an account's revealed TARI. The escrow output carries the transcript mask, so its
 /// commitment is exactly [`Escrow::commitment`]; its fee is paid from the same account, up to `max_fee`.
 pub fn fund_from_account(

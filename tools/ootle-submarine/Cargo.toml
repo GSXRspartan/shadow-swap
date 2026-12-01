@@ -24,6 +24,11 @@ sha2 = "0.10.8"
 rand = "0.10.1"
 thiserror = "2"
 
+# Only for the localnet scenario binary (feature "localnet").
+ootle-rs = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba", optional = true }
+tari_indexer_client = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba", optional = true }
+tokio = { version = "1.49.0", features = ["rt-multi-thread", "macros", "time"], optional = true }
+
 [dev-dependencies]
 tari_template_test_tooling = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
 tari_template_lib = { git = "https://github.com/tari-project/tari-ootle", rev = "36c53600881b9cec4e8ddf5ee8c96ec7a31de2ba" }
@@ -31,6 +36,8 @@ tari_template_lib = { git = "https://github.com/tari-project/tari-ootle", rev = 
 [features]
 # Only with the private stealth-input-lock-admission patch applied to the tari-ootle tree (see README).
 private-lock-admission = []
+# A scenario runner against a local Ootle network (validator node + indexer). Throwaway keys; never a public network.
+localnet = ["dep:ootle-rs", "dep:tari_indexer_client", "dep:tokio"]
 
 [lib]
 name = "ootle_submarine"
@@ -39,3 +46,8 @@ path = "src/lib.rs"
 [[bin]]
 name = "ootle-submarine"
 path = "src/main.rs"
+
+[[bin]]
+name = "ootle-submarine-localnet"
+path = "src/bin/localnet.rs"
+required-features = ["localnet"]

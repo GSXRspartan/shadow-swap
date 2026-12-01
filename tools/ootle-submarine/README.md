@@ -24,8 +24,33 @@ is pre-signed only after verification, completed with `t`, accepted, and reveals
 by the pre-signer. With `--features private-lock-admission` (only against the patched tree) it also checks that lock
 admission admits the claims and refunds it builds and refuses a griefer and a late-expiry claim.
 
-Nothing here has touched a live network. Esmeralda's indexers were not reachable from the environment this was written
-in, and no transaction was authorized.
+**On a real local Ootle network** (`localnet/run-localnet.sh`; log in `localnet/evidence-2026-12-01/`): one validator
+node and one indexer built from tari-ootle `36c5360` with the lock-admission patch, a configured epoch oracle (20 s
+epochs), no Minotari node. Every transaction below was built by this crate, submitted through the indexer's REST API,
+executed by the validator's consensus, and read back from the indexer:
+
+| Scenario | Result |
+|---|---|
+| SHA: fund the escrow from the faucet; read it back (id = commitment of the transcript mask and amount; `KeyAndScript(unspendable, agreed root)`); claim with the preimage, `max_epoch = E − 1`; read the preimage out of the committed claim | committed; preimage recovered from chain |
+| Refund path: fund, **stop the process**, resume in a new process from the state file and the chain; an early refund and a claim by another key are **refused by the node's mempool** (`StealthInputLockRefused`); after E a claim is refused; the funder refunds from E; a second refund is refused (escrow spent) | as stated, in every run |
+| PTLC: fund; the claimant builds the claim; the pre-signer verifies it exactly and pre-signs under `T`; the claimant completes with `t`; `t` is recovered from the committed claim's signature | committed; `t` recovered |
+
+Two observations from the runs: an indexer's reported epoch can lead the validators' (a claim submitted when the
+indexer said `E` was pinned at `E − 1` and correctly committed), so deadlines are judged at the consensus pin and
+decisions keep their epoch slack; and an indexer may serve a cached substate for a while after it changes (here up to
+`substate_cache_max_serve_lag_secs` = 300), so "is it spent" is answered by the validators, not the cache.
+
+Not run: Esmeralda (unreachable from the environment this was written in, and no transaction was authorized), a
+multi-committee network, and the Minotari leg (see below).
+
+## Run the local network
+
+```bash
+OOTLE_TREE=/path/to/tari-ootle  tools/ootle-submarine/localnet/run-localnet.sh
+```
+
+Builds the validator node, indexer and the scenario binary (feature `localnet`, which refuses any network but
+LocalNet), starts both nodes with a configured oracle, runs the three scenarios, and stops the nodes.
 
 ## Build and test
 
@@ -46,6 +71,9 @@ Against a local tari-ootle tree with patches 0001–0003 applied (reuse its `tar
 CARGO_TARGET_DIR=/path/to/tari-ootle/target cargo test --config patch.toml --features private-lock-admission
 ```
 
+A build with `--config patch.toml` rewrites `Cargo.lock` with local paths; `git checkout Cargo.lock` restores the
+committed, git-pinned one.
+
 Regenerate the cross-language fixture the protocol client's tests read:
 
 ```bash
@@ -65,12 +93,11 @@ cargo run -- unspendable-key-input <hash>    # cross-check against the TypeScrip
 These need the operator's machine: a funded key, a node or indexer, and, for Esmeralda, explicit approval of every
 transaction. None was run here.
 
-1. **Localnet, both chains.** Build `tari_swarm_daemon`, the validator node and the indexer from the patched tree
-   (devnet/localnet constants turn the rule on) and Minotari's localnet binaries. With the tool's builders and the L1
-   companion: (a) stock HTLC on L1 → escrow funded → hash-lock claim → L1 claim with the preimage; (b) a second swap
-   left to time out → escrow refund at `E` → L1 refund at `h1`; (c) the adaptor profile once the Minotari PTLC wallet
-   path exists. Restart the driver between steps; it must resume from its journal. Then name the escrow from a key
-   entitled to neither leaf and confirm the mempool refuses it and, sent straight to consensus, it aborts holding no lock.
+1. **The Minotari leg on a localnet.** The Ootle leg ran here (above); the L1 leg needs Minotari's localnet binaries
+   (`minotari_node`, `minotari_console_wallet`, `minotari_miner`) and the L1 companion: stock HTLC on L1 → the escrow
+   funded against it → hash-lock claim → L1 claim with the preimage read from the committed claim; and a second swap
+   left to time out → escrow refund at `E` → L1 refund at `h1`. A multi-committee Ootle localnet (several validators in
+   two shard groups) would also exercise the cross-committee path the private harness measured.
 2. **Esmeralda, supervised.** Two operator-controlled test wallets, minimal value, each transaction printed and approved
    before submission, and every outcome read back independently from two indexers (`ootle-rs` with
    `IndexerTrust::Verify`). Esmeralda does not enforce lock admission, so this checks mechanics between wallets one
