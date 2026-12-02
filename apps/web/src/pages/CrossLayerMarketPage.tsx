@@ -13,6 +13,7 @@
 import { useCallback, useState } from 'react';
 import { CrossLayerMarketPanel } from '../components/CrossLayerMarketPanel.js';
 import { MakerInventoryPanel } from '../components/MakerInventoryPanel.js';
+import { SubmarineSwapPanel } from '../components/SubmarineSwapPanel.js';
 import { SwapHistoryPanel } from '../components/SwapHistoryPanel.js';
 import { SegmentedControl } from '../components/primitives.js';
 
@@ -66,6 +67,7 @@ export function CrossLayerMarketPage() {
       />
       {side === 'TAKE' ? <CrossLayerMarketPanel resumeSwapId={resumeSwapId} /> : <MakerInventoryPanel />}
       <SwapHistoryPanel onResumeSwap={handleResumeSwap} />
+      <SubmarineSwapPanel />
     </div>
   );
 }

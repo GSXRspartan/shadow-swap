@@ -347,6 +347,18 @@ test('the decision epoch is the highest reported; settlement state ignores unver
   assert.equal(sub.settlementState([{ source: 'validator', state: 'Up' }, { source: 'indexer', state: 'Down', verified: true }]), 'conflict');
 });
 
+test("review: the L1 HTLC is checked against the bound terms, so a lock that differs from the escrow's is refused", () => {
+  assert.throws(() => sub.agreedShaL1Output(terms({ lock: { kind: 'sha256', hash: sub.UNBOUND_SHA256_LOCK } })), /not bound/);
+  const t = terms({ lock: { kind: 'sha256', hash: hex('9') } });
+  const agreed = sub.agreedShaL1Output(t);
+  const htlc = { scriptHex: '', lockHex: hex('9'), claimKeyHex: t.tariSeller.l1ScriptKey, closeHeight: 1_719, provenMinimumValue: BigInt(t.xtmAmountMicro), minedHeight: 1_000 };
+  assert.ok(sub.verifyObservedL1Output(agreed, htlc).ok);
+  // The xtmSeller's HTLC locks on one hash while the terms (and so the escrow) carry another: refused.
+  assert.equal(sub.verifyObservedL1Output(agreed, { ...htlc, lockHex: hex('e') }).ok, false);
+  assert.equal(sub.verifyObservedL1Output(agreed, { ...htlc, claimKeyHex: hex('1') }).ok, false);
+  assert.equal(sub.verifyObservedL1Output(agreed, { ...htlc, provenMinimumValue: 0n }).ok, false, 'a stock HTLC promising 0');
+});
+
 // ---- escrow verification -------------------------------------------------------------------------------------------
 
 test('only the agreed KeyAndScript escrow with the unspendable key, agreed root and full value is accepted', () => {
@@ -577,4 +589,177 @@ test('every action is persisted before it is taken, and a failed action is retri
   assert.deepEqual(log2, ['save:BROADCAST_L1_REFUND', 'act:l1.refund', 'save:BROADCAST_L1_REFUND:ack']);
   assert.equal(resumed.events.at(-1).kind, 'BROADCAST_L1_REFUND');
   assert.equal(resumed.events.at(-1).phase, 'acknowledged');
+});
+
+// ---- review regressions: funding retries and wallet capability ------------------------------------------------------
+
+test('review: an escrow funding that provably did not land may be retried; an HTLC funding never is', async () => {
+  const t = terms({ lock: { kind: 'sha256', hash: hex('c') } });
+  let r = await sub.newSwapRecord(t, 'tariSeller', 't0');
+  assert.throws(() => sub.recordFundL2NotLanded(r, { escrowState: 'DoesNotExist', why: 'submission-refused' }, 't1'), /no escrow funding/);
+  r = sub.recordIntent(r, 'FUND_L2', 't1');
+  assert.equal(r.journal.l2FundingBroadcast, true);
+  // An unknown or existing escrow is not evidence; neither is an unexplained absence.
+  assert.throws(() => sub.recordFundL2NotLanded(r, { escrowState: 'Up', why: 'submission-refused' }, 't2'), /exists or its state/);
+  assert.throws(() => sub.recordFundL2NotLanded(r, { escrowState: 'DoesNotExist', why: 'indexer-said-so' }, 't2'), /not evidence/);
+  r = sub.recordFundL2NotLanded(r, { escrowState: 'DoesNotExist', why: 'commit-window-passed' }, 't2');
+  assert.equal(r.journal.l2FundingBroadcast, false);
+  assert.equal(r.events.at(-1).kind, 'FUND_L2_NOT_LANDED');
+  assert.deepEqual(await sub.parseSwapRecord(sub.serializeSwapRecord(r, [])), r);
+  const x = sub.recordIntent(await sub.newSwapRecord(t, 'xtmSeller', 't0'), 'FUND_L1', 't1');
+  assert.throws(() => sub.recordFundL2NotLanded(x, { escrowState: 'DoesNotExist', why: 'submission-refused' }, 't2'), /only the tariSeller/);
+});
+
+test('review: wallet capability is checked before funding (network, methods, amount promise)', () => {
+  const probe = {
+    version: '6.3.0-pre.6',
+    networkByte: 0x10,
+    methods: { SendShaAtomicSwapTransaction: 'allowed', ClaimShaAtomicSwapTransaction: 'allowed', ClaimHtlcRefundTransaction: 'allowed' },
+  };
+  const local = { network: 'localnet', amountPromisingVersions: [] };
+  // A stock wallet: the tariSeller can claim with it, but an xtmSeller funding with it would only lock its XTM.
+  assert.equal(sub.assessL1WalletCapability('tariSeller', probe, local).ok, true);
+  const stock = sub.assessL1WalletCapability('xtmSeller', probe, local);
+  assert.equal(stock.ok, false);
+  assert.match(stock.reasons.join(), /not known to build an HTLC that proves its amount/);
+  // A locally patched build may be attested on localnet only.
+  const attested = sub.assessL1WalletCapability('xtmSeller', probe, { ...local, localBuildAttestedAmountPromise: true });
+  assert.deepEqual([attested.ok, attested.facts.amountPromise], [true, 'attested-local-build']);
+  const esme = sub.assessL1WalletCapability('xtmSeller', { ...probe, networkByte: 0x26 }, { network: 'esmeralda', amountPromisingVersions: [], localBuildAttestedAmountPromise: true });
+  assert.equal(esme.ok, false);
+  assert.match(esme.reasons.join(), /localnet only/);
+  // A known release is accepted by version.
+  assert.equal(sub.assessL1WalletCapability('xtmSeller', { ...probe, networkByte: 0x26 }, { network: 'esmeralda', amountPromisingVersions: ['6.3.0-pre.6'] }).ok, true);
+  // Wrong network, and a method the wallet's configuration disables.
+  assert.match(sub.assessL1WalletCapability('tariSeller', { ...probe, networkByte: 0x00 }, local).reasons.join(), /on mainnet, the swap is on localnet/);
+  const disabled = { ...probe, methods: { ...probe.methods, ClaimShaAtomicSwapTransaction: 'disabled' } };
+  assert.match(sub.assessL1WalletCapability('tariSeller', disabled, local).reasons.join(), /grpc_server_allow_methods/);
+  const odd = { ...probe, methods: { ...probe.methods, ClaimHtlcRefundTransaction: 'unexpected-success' } };
+  assert.equal(sub.assessL1WalletCapability('xtmSeller', odd, { ...local, amountPromisingVersions: ['6.3.0-pre.6'] }).ok, false);
+});
+
+test('review: the watcher indexer must keep the claim for the whole HTLC window and see other indexers\' claims', () => {
+  const ok = { network: 'LocalNet', transaction_retention_epochs: null, index_gossiped_transactions: true, verify_substate_proofs: true };
+  const localnet = { l1BlocksPerEpoch: 10, refundWindowBlocks: sub.STOCK_WALLET_HTLC_REFUND_BLOCKS, network: 'localnet' };
+  assert.deepEqual(sub.assessWatcherIndexer(ok, localnet), { ok: true, reasons: [], epochsNeeded: 74 });
+  // Upstream's default retention (50 epochs) is shorter than LocalNet's 720-block HTLC window.
+  const dflt = sub.assessWatcherIndexer({ ...ok, transaction_retention_epochs: 50 }, localnet);
+  assert.equal(dflt.ok, false);
+  assert.match(dflt.reasons[0], /keeps transactions 50 epochs; the claim may be needed for 74/);
+  // On Esmeralda (80 blocks per epoch) the same default covers the window.
+  assert.equal(sub.assessWatcherIndexer({ ...ok, network: 'Esmeralda', transaction_retention_epochs: 50 }, { l1BlocksPerEpoch: 80, refundWindowBlocks: 720, network: 'esmeralda' }).ok, true);
+  assert.match(sub.assessWatcherIndexer({ ...ok, index_gossiped_transactions: false }, localnet).reasons.join(), /another indexer/);
+  assert.match(sub.assessWatcherIndexer({ ...ok, verify_substate_proofs: false }, localnet).reasons.join(), /proofs/);
+  assert.match(sub.assessWatcherIndexer(ok, { ...localnet, network: 'esmeralda' }).reasons.join(), /on LocalNet, the swap is on esmeralda/);
+});
+
+// ---- the user-facing session view ----------------------------------------------------------------------------------
+
+test('session view: the xtmSeller sees each stage, the next approval, deadlines, fees and refund availability', async () => {
+  const L = sub.SUBMARINE_TIMING.localnet;
+  const base = { timing: L, l1BlockSeconds: 120, l1FeePerGram: '5', l1AmountPublic: true };
+  const t = terms({ fundL1By: 200, lock: { kind: 'sha256', hash: sub.UNBOUND_SHA256_LOCK } });
+  let r = await sub.newSwapRecord(t, 'xtmSeller', 't0');
+  let v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 150 }) });
+  assert.equal(v.stage, 'READY_TO_FUND_L1');
+  assert.deepEqual([v.next.action, v.next.approval, v.next.irreversible], ['FUND_L1', 'required', true]);
+  assert.ok(v.next.disclosures.some((d) => /XTM amount/.test(d)), 'the user is told the amount becomes public');
+  assert.ok(v.warnings.some((w) => /becomes public/.test(w)));
+  assert.equal(v.refund.status, 'not-applicable');
+  assert.deepEqual(v.deadlines[0], { label: 'The XTM must be locked by', l1Height: 200, blocksLeft: 50, etaSeconds: 6000 });
+  assert.ok(v.fees.some((f) => f.label === 'XTM you send' && f.value === '1 XTM'));
+  assert.ok(v.fees.some((f) => /Ootle claim/.test(f.label) && f.value === '0.002 TARI'));
+  assert.equal(v.steps[0].state, 'active');
+  // Past the quote without funding: expired, nothing spent.
+  assert.equal(sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 201 }) }).stage, 'EXPIRED_UNFUNDED');
+
+  r = await sub.bindShaLock(sub.recordIntent(r, 'FUND_L1', 't1'), hex('9'), 't2');
+  const h1 = 870;
+  const E = sub.shaEscrowEpoch(L, h1);
+  const l1 = leg({ closeHeight: h1 });
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 160, epoch: 5, l1 }) });
+  assert.equal(v.stage, 'WAITING_FOR_ESCROW');
+  assert.equal(v.next, null);
+  assert.deepEqual(v.refund, { status: 'not-yet', explanation: `The XTM can be refunded from height ${h1} if it has not been claimed by then.`, availableAtL1Height: h1 });
+  assert.ok(v.deadlines.some((d) => d.l2Epoch === E && /must be on Ootle/.test(d.label)));
+  // The escrow verifies: the next approval is the claim, which reveals the secret.
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 170, epoch: 6, l1, l2: leg({ escrowEpoch: E }), secretKnown: true }) });
+  assert.equal(v.stage, 'READY_TO_CLAIM_L2');
+  assert.deepEqual([v.next.action, v.next.disclosures], ['BROADCAST_L2_CLAIM', ['the secret (preimage)']]);
+  // The counterparty never claimed: refund available from h1.
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: h1, epoch: 80, l1, l2: leg({ escrowEpoch: E, spent: true }) }) });
+  assert.equal(v.stage, 'REFUND_AVAILABLE');
+  assert.equal(v.next.action, 'BROADCAST_L1_REFUND');
+  assert.equal(v.refund.status, 'available');
+  // Settled.
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 200, epoch: 9, l1: leg({ closeHeight: h1, spent: true }), l2: leg({ escrowEpoch: E, spent: true }), counterpartyLegClaimed: true }) });
+  assert.equal(v.stage, 'SETTLED');
+  assert.equal(v.refund.status, 'not-needed');
+  assert.ok(v.steps.every((s) => s.state === 'done'));
+  // Chains unreadable: nothing is decided.
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: null });
+  assert.deepEqual([v.stage, v.next], ['CHAINS_UNREADABLE', null]);
+});
+
+test('session view: the tariSeller is never offered the escrow before the lock is bound from chain, and refunds after E', async () => {
+  const L = sub.SUBMARINE_TIMING.localnet;
+  const base = { timing: L, l1BlockSeconds: 120, l1FeePerGram: '5', l1AmountPublic: true };
+  const t = terms({ fundL1By: 200, lock: { kind: 'sha256', hash: sub.UNBOUND_SHA256_LOCK } });
+  let r = await sub.newSwapRecord(t, 'tariSeller', 't0');
+  const h1 = 870;
+  const l1 = leg({ closeHeight: h1, confirmations: 5 });
+  assert.equal(sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 160 }) }).stage, 'WAITING_FOR_L1_FUNDING');
+  let v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 160, l1 }) });
+  assert.equal(v.next, null, 'unbound lock: no escrow offered');
+  r = await sub.bindShaLock(r, hex('9'), 't1');
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 160, l1 }) });
+  assert.deepEqual([v.stage, v.next.action, v.next.irreversible], ['READY_TO_FUND_L2', 'FUND_L2', true]);
+  assert.equal(sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 160, l1: leg({ closeHeight: h1, verified: false }) }) }).stage, 'L1_REFUSED');
+  r = sub.recordIntent(r, 'FUND_L2', 't2');
+  const E = sub.shaEscrowEpoch(L, h1);
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 170, epoch: 6, l1, l2: leg({ escrowEpoch: E }) }) });
+  assert.equal(v.stage, 'WAITING_FOR_CLAIM');
+  assert.equal(v.refund.status, 'not-yet');
+  assert.equal(v.refund.availableAtL2Epoch, E);
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 900, epoch: E, l1, l2: leg({ escrowEpoch: E }) }) });
+  assert.deepEqual([v.stage, v.next.action, v.refund.status], ['REFUND_AVAILABLE', 'BROADCAST_L2_REFUND', 'available']);
+  // The counterparty claimed and revealed the secret: claim the XTM.
+  v = sub.describeSubmarineSession({ ...base, record: r, observation: obs({ now: 180, epoch: 7, l1, l2: leg({ escrowEpoch: E, spent: true }), secretKnown: true }) });
+  assert.deepEqual([v.stage, v.next.action], ['READY_TO_CLAIM_L1', 'BROADCAST_L1_CLAIM']);
+});
+
+test('route explanation: network first, then the wallet, then services; offered only when nothing refuses', () => {
+  const refused = sub.explainSubmarineRoute({
+    availability: { available: false, kind: 'CONSENSUS_UNSAFE', reason: 'the network does not enforce lock admission' },
+    l1Wallet: { ok: false, reasons: ['wallet x is not known to build an HTLC that proves its amount'] },
+    watcherIndexer: { ok: false, reasons: ['keeps transactions 50 epochs'] },
+  });
+  assert.equal(refused.offered, false);
+  assert.deepEqual(refused.reasons.map((r) => r.source), ['network (CONSENSUS_UNSAFE)', 'your Minotari wallet', 'the Ootle indexer']);
+  assert.equal(sub.explainSubmarineRoute({ availability: { available: true } }).offered, false, 'an unchecked wallet is not assumed capable');
+  assert.equal(sub.explainSubmarineRoute({ availability: { available: true }, l1Wallet: { ok: true, reasons: [] }, watcherIndexer: { ok: true, reasons: [] } }).offered, true);
+});
+
+test('review R13: LocalNet epochs follow L1 with devnet base_layer_confirmations = 3; a profile behind the chain fails safe', () => {
+  const L = sub.SUBMARINE_TIMING.localnet;
+  // Measured on the running pair (tari-ootle 36c5360 LocalNet, hybrid oracle): L1 height 751 ↔ Ootle epoch 74.
+  assert.equal(sub.latestPossibleEpochAt(L, 751), 74);
+  assert.ok(sub.clockConsistent(L, 751, 74));
+  assert.ok(sub.clockConsistent(L, 751, 60), 'a lagging view (validator replaying epochs) is not refused');
+  // The old profile (lag 100) put epoch 74 at height ≥ 840: the chain is ahead of it, so neither the first reveal nor
+  // the escrow funding may be judged against it.
+  const stale = { ...L, epochLagBlocks: 100 };
+  assert.equal(sub.clockConsistent(stale, 751, 74), false);
+  const E = sub.shaEscrowEpoch(stale, 751 + 720);
+  const reveal = (t) => sub.decideSubmarineActions({ profile: 'sha256-stock-htlc', role: 'xtmSeller', timing: t, journal: sub.EMPTY_JOURNAL, fundL1By: 1,
+    observation: obs({ now: 751, epoch: 74, secretKnown: true, l2: leg({ escrowEpoch: E }) }) });
+  assert.ok(reveal({ ...stale, epochLagBlocks: 100 }).includes('BROADCAST_L2_CLAIM') === false);
+  const fund = (t, epoch) => sub.decideSubmarineActions({ profile: 'sha256-stock-htlc', role: 'tariSeller', timing: t, journal: sub.EMPTY_JOURNAL, fundL1By: 760,
+    observation: obs({ now: 751, epoch, l1: leg({ closeHeight: 751 + 700, confirmations: 10 }) }) });
+  assert.ok(fund(L, 74).includes('FUND_L2'));
+  assert.ok(!fund(stale, 74).includes('FUND_L2'));
+  // Once a reveal may already be out, the claim keeps going while the leaf is open, whatever the profile says.
+  const out = sub.decideSubmarineActions({ profile: 'sha256-stock-htlc', role: 'xtmSeller', timing: stale, journal: { ...sub.EMPTY_JOURNAL, l1FundingBroadcast: true, revealed: true, revealAcknowledged: true }, fundL1By: 1,
+    observation: obs({ now: 751, epoch: 74, secretKnown: true, l2: leg({ escrowEpoch: 80 }) }) });
+  assert.ok(out.includes('BROADCAST_L2_CLAIM'));
 });

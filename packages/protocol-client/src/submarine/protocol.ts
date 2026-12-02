@@ -15,6 +15,7 @@ import {
   type SubmarineTiming,
   ptlcSwapStillSafe,
   shaEscrowEpoch,
+  clockConsistent,
   shaFundingStillUseful,
   shaRevealStillSafe,
 } from './timing.js';
@@ -156,7 +157,10 @@ function decideXtmSeller({ profile, timing, journal, observation: o, fundL1By }:
     // broadcasting must not relax the gate, or the first real reveal could come too late to commit.
     if (escrowUsable && !l2.myClaimPending) {
       const mayBeOut = journal.revealAcknowledged || l2.myClaimSeen;
-      const mayReveal = mayBeOut ? o.epoch < l2.escrowEpoch : o.tipFresh && shaRevealStillSafe(timing, o.now, l2.escrowEpoch);
+      // A first reveal is judged on L1 heights, so only while the observed epoch agrees with the timing profile (R13).
+      const mayReveal = mayBeOut
+        ? o.epoch < l2.escrowEpoch
+        : o.tipFresh && clockConsistent(timing, o.now, o.epoch) && shaRevealStillSafe(timing, o.now, l2.escrowEpoch);
       if (mayReveal) actions.push('BROADCAST_L2_CLAIM');
     }
   } else {
@@ -184,7 +188,7 @@ function decideTariSeller({ profile, timing, journal, observation: o, fundL1By }
   // The quote binds the xtmSeller to fund within its window; an L1 leg mined later is a stale quote, never funded against.
   const l1WithinQuote = l1 !== null && o.now - l1.confirmations + 1 <= fundL1By + timing.l1MineDelayBlocks;
 
-  if (!journal.l2FundingBroadcast && o.tipFresh && l1Final && l1WithinQuote) {
+  if (!journal.l2FundingBroadcast && o.tipFresh && l1Final && l1WithinQuote && clockConsistent(timing, o.now, o.epoch)) {
     const useful =
       profile === 'sha256-stock-htlc'
         ? shaFundingStillUseful(timing, o.now, shaEscrowEpoch(timing, l1.closeHeight))

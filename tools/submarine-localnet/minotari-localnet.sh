@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# An isolated Minotari LocalNet: one base node, two console wallets (A and B) and an on-demand miner, all on loopback.
+# An isolated Minotari LocalNet: one base node, console wallets A–D (independent participants) and an on-demand miner,
+# all on loopback.
 # Disposable keys and coins only. Built from stock tari `v6.3.0-pre.6` (c126ebd8f0ea3ae3970d39f3dd6b4f4641dac87f), the
 # revision the L1 companion's protos are byte-identical to. LocalNet has difficulty 1 and coinbase maturity 2, so the
 # miner below produces blocks on demand and "time" on L1 is the number of blocks mined.
 #
 #   TARI_TREE=/path/to/tari  WORK=/tmp/l1net  ./minotari-localnet.sh start   # build if needed, start node + wallets
-#   ./minotari-localnet.sh mine <n> [wallet]      # mine n blocks paying the coinbase to wallet A (default) or B
+#   ./minotari-localnet.sh mine <n> [wallet]      # mine n blocks paying the coinbase to wallet A (default), B, C or D
 #   ./minotari-localnet.sh stop
 #
-# Ports: node gRPC 18142, node P2P 18189, node HTTP wallet service 9000; wallet A gRPC 18143; wallet B gRPC 18153.
+# Ports: node gRPC 18142, node P2P 18189, node HTTP wallet service 9000; wallet gRPC A 18143, B 18153, C 18163, D 18173.
 set -euo pipefail
 
 : "${WORK:?set WORK to a scratch directory}"
 BIN="${MINOTARI_BIN:-${TARI_TREE:-}/target/release}"
 NODE_GRPC=127.0.0.1:18142
 cmd="${1:-start}"
+WALLETS="A:18143 B:18153 C:18163 D:18173"
+port_of() { case "$1" in A) echo 18143 ;; B) echo 18153 ;; C) echo 18163 ;; D) echo 18173 ;; *) echo "unknown wallet $1" >&2; exit 1 ;; esac; }
 
 node_config() {
   cat > "$WORK/node/config.toml" <<'EOF'
@@ -65,25 +68,26 @@ EOF
 
 start() {
   [ -x "$BIN/minotari_node" ] || { echo "build first: (cd \$TARI_TREE && cargo build --release --bin minotari_node --bin minotari_console_wallet --bin minotari_miner)"; exit 1; }
-  mkdir -p "$WORK/node" "$WORK/walletA" "$WORK/walletB"
+  mkdir -p "$WORK/node"; for w in $WALLETS; do mkdir -p "$WORK/wallet${w%%:*}"; done
   echo "$BIN" > "$WORK/bin"
   node_config
   "$BIN/minotari_node" --network localnet -b "$WORK/node" -c "$WORK/node/config.toml" --non-interactive-mode > "$WORK/node.log" 2>&1 &
   echo $! > "$WORK/node.pid"
   until (exec 3<>/dev/tcp/127.0.0.1/18142) 2>/dev/null && (exec 3<>/dev/tcp/127.0.0.1/9000) 2>/dev/null; do sleep 1; done
-  for w in A:18143 B:18153; do
+  for w in $WALLETS; do
     name="wallet${w%%:*}"; port="${w#*:}"
     wallet_config "$name" "$port"
     "$BIN/minotari_console_wallet" --network localnet -b "$WORK/$name" -c "$WORK/$name/config.toml" \
       --password "localnet-only-$name" --non-interactive-mode > "$WORK/$name.log" 2>&1 &
     echo $! > "$WORK/$name.pid"
   done
+  for w in $WALLETS; do until (exec 3<>"/dev/tcp/127.0.0.1/${w#*:}") 2>/dev/null; do sleep 1; done; done   # gRPC up
   echo "started node and wallets in $WORK"
 }
 
-mine() { # n [A|B]
+mine() { # n [A|B|C|D]
   local n="$1" who="${2:-A}" port addr
-  port=$([ "$who" = B ] && echo 18153 || echo 18143)
+  port="$(port_of "$who")"
   addr="$(node "$(dirname "$0")/l1-address.mjs" "127.0.0.1:$port")"
   "$(cat "$WORK/bin")/minotari_miner" --network localnet -b "$WORK/miner" --non-interactive --max-blocks "$n" \
     -p miner.base_node_grpc_address=http://127.0.0.1:18142 -p "miner.wallet_payment_address=$addr" \
@@ -91,9 +95,9 @@ mine() { # n [A|B]
     >> "$WORK/miner.log" 2>&1
 }
 
-restart_wallet() { # A|B — stop it, wait for it to exit (it holds a database lock), start it again on the same data
+restart_wallet() { # A|B|C|D — stop it, wait for it to exit (it holds a database lock), start it again on the same data
   local name="wallet$1" port pid
-  port=$([ "$1" = B ] && echo 18153 || echo 18143)
+  port="$(port_of "$1")"
   pid="$(cat "$WORK/$name.pid")"
   kill "$pid" 2>/dev/null || true
   for _ in $(seq 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
@@ -113,7 +117,7 @@ restart_node() { # stop the base node, wait, start it again on the same data
 }
 
 stop() {
-  for p in walletA walletB node; do [ -f "$WORK/$p.pid" ] && kill "$(cat "$WORK/$p.pid")" 2>/dev/null || true; done
+  for p in walletA walletB walletC walletD node; do [ -f "$WORK/$p.pid" ] && kill "$(cat "$WORK/$p.pid")" 2>/dev/null || true; done
 }
 
 case "$cmd" in
@@ -122,5 +126,5 @@ case "$cmd" in
   restart-wallet) restart_wallet "$2" ;;
   restart-node) restart_node ;;
   stop) stop ;;
-  *) echo "usage: $0 start | mine <n> [A|B] | restart-wallet A|B | restart-node | stop"; exit 1 ;;
+  *) echo "usage: $0 start | mine <n> [A|B|C|D] | restart-wallet A|B|C|D | restart-node | stop"; exit 1 ;;
 esac

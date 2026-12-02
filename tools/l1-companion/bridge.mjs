@@ -13,8 +13,9 @@
  *   - CORS allows only the specific extension ID after registration (see
  *     /register-extension), falling back to any chrome-extension:// origin
  *     until an ID is registered.
- *   - HTLC fund/claim/refund on esmeralda/mainnet/nextnet are blocked unless
- *     REAL_CROSSCHAIN_SUBMIT_ENV is set (CONSENSUS_UNSAFE gate).
+ *   - HTLC fund/claim/refund on mainnet are ALWAYS refused (MAINNET_REFUSED); no
+ *     setting or environment variable lifts it. On esmeralda/nextnet/stagenet they
+ *     are blocked unless REAL_CROSSCHAIN_SUBMIT_ENV is set (CONSENSUS_UNSAFE gate).
  *   - Fund amounts above MAX_AMOUNT_MICRO are rejected.
  *   - All HTLC mutations are appended to ~/.shadow-swap-bridge/audit.log.
  *   - Only the HTLC-specific subset of wallet gRPC methods is reachable.
@@ -45,6 +46,9 @@
  *                      → { transactionId }
  *   POST /htlc/inspect { outputHashHex, role?, ownSpendTxId?, ownFundingTxId? }
  *                      → HtlcObservation
+ *   GET  /capabilities                       → { probe, verdicts }  read-only: what the wallet
+ *                      can do for a hash-lock swap, found out WITHOUT moving anything
+ *                      (companion.probeHtlcCapabilities + assessL1WalletCapability).
  *
  * Error responses: { error: string, code: string }
  */
@@ -55,7 +59,10 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { createCompanion } from './companion.mjs';
+
+const submarine = createRequire(import.meta.url)('../../packages/protocol-client/dist/submarine/index.js');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BRIDGE_VERSION = '1.1.0';
@@ -190,6 +197,12 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
   }
 
   function guardConsensusUnsafe(res, operation) {
+    // Review finding R12: mainnet was in the env-gated set, so one environment variable could unlock it. Mainnet is
+    // refused unconditionally: this build never offers cross-layer transactions there.
+    if (network === 'mainnet') {
+      err(res, 403, 'MAINNET_REFUSED', `${operation} on mainnet is refused by this build. No setting lifts it.`);
+      return false;
+    }
     if (CONSENSUS_UNSAFE_NETWORKS.has(network) && !isRealSubmitEnabled()) {
       err(res, 403, 'CONSENSUS_UNSAFE',
         `${operation} on network "${network}" requires REAL_CROSSCHAIN_SUBMIT_ENV to be set. ` +
@@ -242,6 +255,21 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
           version: BRIDGE_VERSION,
           corsRegistered: !!registeredExtId,
           walletAddress: walletAddress ?? null,
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url === '/capabilities') {
+        const probe = await companion.probeHtlcCapabilities();
+        const minotariNetwork = network === 'localtest' ? 'localnet' : network;
+        const known = Object.prototype.hasOwnProperty.call(submarine.MINOTARI_NETWORK_BYTES, minotariNetwork);
+        const policy = { network: minotariNetwork, amountPromisingVersions: [] };
+        json(res, 200, {
+          network,
+          probe,
+          verdicts: known
+            ? { xtmSeller: submarine.assessL1WalletCapability('xtmSeller', probe, policy), tariSeller: submarine.assessL1WalletCapability('tariSeller', probe, policy) }
+            : null,
         });
         return;
       }

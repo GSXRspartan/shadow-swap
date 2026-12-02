@@ -1,0 +1,8 @@
+23:24:41 [swap5] capability xtmSeller (wallet A 6.3.0-pre.6): OK
+23:24:41 [swap5] capability tariSeller (wallet B 6.3.0-pre.6): OK
+23:24:41 [swap5] watcher indexer: OK
+23:24:41 [swap5] swap set up: XTM_TO_TARI, xtmSeller = wallet A, tariSeller = wallet B, scenario complete
+23:24:41 [swap5] xtmSeller: approved (auto-localnet) Lock your XTM in the Minotari HTLC — public: the XTM amount (public minimum value promise); the hash of your secret
+23:24:41 [swap5] [h898 e88] xtmSeller FUND_L1: HTLC funded: output 863627d3b0d99214…, tx 8391671169085739152
+23:24:59 [swap5] tariSeller: L1 HTLC does not verify: the HTLC verifies, but it already backs another of this wallet's swaps
+Terminated

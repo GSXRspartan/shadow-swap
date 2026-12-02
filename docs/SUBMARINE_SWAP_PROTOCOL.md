@@ -356,3 +356,25 @@ Checked and found sound by the reviewer: the admission signer set matches the en
 logic matches `tracker_auth`; epoch and hash-lock atoms match the engine at a given pin; admission precedes every lock
 taken from declarations; verdicts are deterministic; a re-sealed authorized claim fails; the transcript encoding is
 unambiguous.
+
+## 12. Second review (2026-12-01, cross-layer implementation)
+
+A review of the complete running path — the local agent, the protocol client and the companion as they were used in
+the combined Minotari/Ootle runs, rather than the protocol alone — found seventeen issues; the full table, resolutions
+and regression coverage are in [`SUBMARINE_RELEASE_READINESS.md`](SUBMARINE_RELEASE_READINESS.md) §1. The protocol-level
+consequences:
+
+- **The tariSeller binds the hash lock from the HTLC on chain**, never from a counterparty message, and verifies the HTLC
+  against its own bound terms (`agreedShaL1Output`). Each party derives the escrow spec and the escrow's commit epoch
+  from its own observations.
+- **One HTLC backs one swap.** A tariSeller keeps a registry of the HTLCs it relies on across all its swaps;
+  verification alone cannot tell two swaps' HTLCs apart.
+- **Clock consistency.** A first reveal and an escrow funding are judged on L1 heights, so both require the observed
+  Ootle epoch not to be ahead of the timing profile (`clockConsistent`). The LocalNet profile's epoch lag is 3 (devnet
+  constants), not 100.
+- **Retries.** Claims and refunds are retried once their landing window passes; an escrow funding is retried only after
+  the validator reports its deterministic id as never created; an HTLC funding is never retried. A refund has no
+  deadline, so its transaction expiry is set from the epoch it is sent in, and it is sent once the validators'
+  consensus epoch (the pin) has reached E.
+- **Watcher prerequisites.** The indexer the tariSeller reads the claim from must keep transactions for the whole HTLC
+  window and index gossip (`assessWatcherIndexer`).

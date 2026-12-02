@@ -1,0 +1,8 @@
+started node and wallets in $WORK/l1
+ootle validator + indexer up (hybrid oracle on the Minotari localnet)
+=== resume swap8 (escrow funded against the reused HTLC; TARI refund after E)
+00:43:32 [swap8] tick could not complete (fetch failed); retrying
+00:43:59 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:44:34 [swap8] [h3040 e303] tariSeller BROADCAST_L2_REFUND: escrow refunded: tx cb2e8d75f68a3f52…
+Terminated
+EXIT 143

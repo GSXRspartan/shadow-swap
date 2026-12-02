@@ -27,6 +27,9 @@ EOF
       echo 'network = "localnet"'
       [ "$node" = vn1 ] && printf '[validator_node]\nfee_claim_public_key = "%s"\n' "$PK"
       printf '[epoch_oracle]\noracle = "Hybrid"\n'
+      # The TARI seller reads the preimage from the committed escrow claim, possibly long after it commits (up to the
+      # HTLC refund height, 720 blocks = 72 LocalNet epochs): keep transaction bodies longer than the default 50 epochs.
+      [ "$node" = idx ] && printf '[indexer]\ntransaction_retention_epochs = "forever"\nindex_gossiped_transactions = true\n'
       printf '[epoch_oracle.base_layer]\nbase_node_grpc_url = "http://127.0.0.1:18142"\nscanning_interval = 2\nstart_height = 0\n'
       printf '[epoch_oracle.configured]\nconfig_file = "%s"\n' "$WORK/oracle.json"
     } > "$WORK/$node/config.toml"

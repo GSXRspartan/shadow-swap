@@ -197,6 +197,42 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
         oneSidedHex: Buffer.from(r?.one_sided_address ?? []).toString('hex'),
       };
     },
+    /**
+     * What the wallet can do for a hash-lock swap, found out WITHOUT moving anything, before any funding is offered.
+     *
+     * - `version` (GetVersion) and `network` (the network byte of the wallet's own address: 0x00 mainnet, 0x10
+     *   localnet, 0x26 esmeralda, …).
+     * - Each HTLC method, probed with a deliberately malformed request: the console wallet checks its
+     *   `grpc_server_allow_methods` first (PermissionDenied "… method not allowed by configuration") and only then parses
+     *   the request, which fails ("… is malformed") before it touches a key, an output or the network. So "allowed"
+     *   means the call would reach the wallet's HTLC code, and nothing was built.
+     * - Whether the wallet's HTLC promises its amount (`tools/minotari-mvp-patch`) is NOT visible through the API; the
+     *   caller decides that from the version (see `assessL1WalletCapability` in protocol-client).
+     */
+    async probeHtlcCapabilities() {
+      const methodState = async (method, request) => {
+        try {
+          await unary(wallet, method, request, 15_000);
+          return 'unexpected-success'; // never expected with a malformed request; the caller refuses it
+        } catch (e) {
+          if (e?.code === grpc.status.PERMISSION_DENIED) return 'disabled';
+          if (e?.code === grpc.status.UNIMPLEMENTED) return 'missing';
+          if (/malformed/i.test(String(e?.details ?? e?.message ?? ''))) return 'allowed';
+          return `unknown: ${String(e?.details ?? e?.message ?? e).slice(0, 120)}`;
+        }
+      };
+      const version = String((await unary(wallet, 'GetVersion', {}))?.version ?? '');
+      const address = Buffer.from((await unary(wallet, 'GetAddress', {}))?.one_sided_address ?? []);
+      return {
+        version,
+        networkByte: address.length > 0 ? address[0] : null,
+        methods: {
+          SendShaAtomicSwapTransaction: await methodState('SendShaAtomicSwapTransaction', { recipient: { address: '', amount: 0, fee_per_gram: 1 } }),
+          ClaimShaAtomicSwapTransaction: await methodState('ClaimShaAtomicSwapTransaction', { output: 'zz', pre_image: 'zz', fee_per_gram: 1 }),
+          ClaimHtlcRefundTransaction: await methodState('ClaimHtlcRefundTransaction', { output_hash: 'zz', fee_per_gram: 1 }),
+        },
+      };
+    },
     close() {
       wallet.close();
       node.close();

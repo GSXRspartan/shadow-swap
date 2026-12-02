@@ -727,7 +727,7 @@ const tests = [
     } finally { close(); }
   }),
 
-  test('G02: CONSENSUS_UNSAFE gate blocks htlc/claim on mainnet', async () => {
+  test('G02: mainnet htlc/claim is refused (MAINNET_REFUSED)', async () => {
     const { startBridge } = await import('./bridge.mjs');
     const c = createMockCompanion();
     const { port, token, close } = await startBridge({
@@ -743,7 +743,47 @@ const tests = [
         body: { outputHashHex: TEST_OUTPUT_HASH, preimageHex: TEST_PREIMAGE },
       });
       assert.equal(status, 403);
-      assert.equal(body.code, 'CONSENSUS_UNSAFE');
+      assert.equal(body.code, 'MAINNET_REFUSED');
+    } finally { close(); }
+  }),
+
+  test('G02b: review R12 — REAL_CROSSCHAIN_SUBMIT_ENV does NOT unlock mainnet fund/claim/refund', async () => {
+    const { startBridge } = await import('./bridge.mjs');
+    const c = createMockCompanion();
+    const { port, token, close } = await startBridge({
+      companion: c, network: 'mainnet', port: 18400 + Math.floor(Math.random() * 90), tokenOverride: 'test-sec-g02b',
+    });
+    try {
+      process.env.REAL_CROSSCHAIN_SUBMIT_ENV = 'set-on-purpose';
+      for (const [path, body] of [
+        ['/htlc/fund', { recipientAddress: 'x', amountMicroRaw: '1' }],
+        ['/htlc/claim', { outputHashHex: TEST_OUTPUT_HASH, preimageHex: TEST_PREIMAGE }],
+        ['/htlc/refund', { outputHashHex: TEST_OUTPUT_HASH }],
+      ]) {
+        const r = await call(port, path, { method: 'POST', token, body });
+        assert.equal(r.status, 403, path);
+        assert.equal(r.body.code, 'MAINNET_REFUSED', path);
+      }
+      assert.equal(c.calls.filter((x) => /Swap|Refund/.test(x.method)).length, 0, 'the wallet was never called');
+    } finally { delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV; close(); }
+  }),
+
+  test('G02c: GET /capabilities reports the wallet probe and per-role verdicts, and needs the token', async () => {
+    const { startBridge } = await import('./bridge.mjs');
+    const c = createMockCompanion();
+    c.probeHtlcCapabilities = async () => ({
+      version: '6.3.0-pre.6', networkByte: 0x10,
+      methods: { SendShaAtomicSwapTransaction: 'allowed', ClaimShaAtomicSwapTransaction: 'allowed', ClaimHtlcRefundTransaction: 'disabled' },
+    });
+    const { port, token, close } = await startBridge({ companion: c, network: 'localtest', port: 18400 + Math.floor(Math.random() * 90), tokenOverride: 'test-cap' });
+    try {
+      assert.equal((await call(port, '/capabilities', { method: 'GET' })).status, 401);
+      const { status, body } = await call(port, '/capabilities', { method: 'GET', token });
+      assert.equal(status, 200);
+      assert.equal(body.verdicts.tariSeller.ok, true);
+      assert.equal(body.verdicts.xtmSeller.ok, false);
+      assert.match(body.verdicts.xtmSeller.reasons.join(' '), /ClaimHtlcRefundTransaction/);
+      assert.match(body.verdicts.xtmSeller.reasons.join(' '), /proves its amount/);
     } finally { close(); }
   }),
 

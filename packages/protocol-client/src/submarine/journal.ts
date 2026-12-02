@@ -25,7 +25,7 @@ export const SUBMARINE_RECORD_SCHEMA = 'shadow-swap/submarine-swap/v1';
 export interface SubmarineEvent {
   readonly seq: number;
   readonly at: string;
-  readonly kind: SubmarineAction | 'CREATED' | 'ABANDONED' | 'LOCK_BOUND';
+  readonly kind: SubmarineAction | 'CREATED' | 'ABANDONED' | 'LOCK_BOUND' | 'FUND_L2_NOT_LANDED';
   /** `intent` is written before the action is taken, `acknowledged` once the node or counterparty accepted it. */
   readonly phase?: 'intent' | 'acknowledged';
 }
@@ -148,6 +148,39 @@ export function recordAcknowledged(record: SubmarineSwapRecord, action: Submarin
     ...record,
     journal: revealsSecret(record, action) ? { ...record.journal, revealAcknowledged: true } : record.journal,
     events: [...record.events, { seq: record.events.length, at, kind: action, phase: 'acknowledged' }],
+  };
+}
+
+/**
+ * Evidence that an escrow funding did not land: the validators report the escrow's substate as never created, and either
+ * the submission was refused outright or the commit window for it has passed.
+ */
+export interface EscrowNotLandedEvidence {
+  /** A validator's committed answer for the agreed escrow id (NOT an indexer cache): the substate does not exist. */
+  readonly escrowState: 'DoesNotExist';
+  readonly why: 'submission-refused' | 'commit-window-passed';
+}
+
+/**
+ * Re-opens `FUND_L2` after a funding that provably did not land, so the tariSeller can fund again while funding is still
+ * useful (`decideSubmarineActions` re-checks the deadline).
+ *
+ * Safe for this action alone: the escrow's id is the commitment of the transcript-derived mask and the agreed amount,
+ * so every funding of a swap creates the SAME substate. If an earlier attempt commits after all, a later one fails as a
+ * duplicate instead of paying twice. `FUND_L1` is never re-opened: the stock wallet makes a fresh preimage and a fresh
+ * output each time, so a second funding would lock a second amount.
+ */
+export function recordFundL2NotLanded(record: SubmarineSwapRecord, evidence: EscrowNotLandedEvidence, at: string): SubmarineSwapRecord {
+  if (record.role !== 'tariSeller') throw new SubmarineRecordError('only the tariSeller funds the escrow');
+  if (!record.journal.l2FundingBroadcast) throw new SubmarineRecordError('no escrow funding is recorded');
+  if (evidence.escrowState !== 'DoesNotExist') throw new SubmarineRecordError('the escrow exists or its state is not known');
+  if (evidence.why !== 'submission-refused' && evidence.why !== 'commit-window-passed') {
+    throw new SubmarineRecordError('not evidence that the funding did not land');
+  }
+  return {
+    ...record,
+    journal: { ...record.journal, l2FundingBroadcast: false },
+    events: [...record.events, { seq: record.events.length, at, kind: 'FUND_L2_NOT_LANDED' }],
   };
 }
 

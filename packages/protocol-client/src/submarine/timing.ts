@@ -64,6 +64,15 @@ export function latestPossibleEpochAt(t: SubmarineTiming, h: number): number {
   return epochAtHeight(t, h, 0);
 }
 
+/**
+ * Is the observed epoch possible at this L1 height under the timing profile? An epoch AHEAD of the profile means the
+ * profile is wrong for this network (its epochs start earlier than every deadline assumes), so a reveal or a funding
+ * judged against it could be late. Lagging views are normal (a validator replaying epochs) and are not refused here.
+ */
+export function clockConsistent(t: SubmarineTiming, l1Height: number, observedEpoch: number): boolean {
+  return observedEpoch <= latestPossibleEpochAt(t, l1Height);
+}
+
 export function assertTiming(t: SubmarineTiming): void {
   for (const [name, value] of Object.entries(t)) {
     if (!Number.isInteger(value) || value < 0) throw new RangeError(`timing.${name} must be a non-negative integer, got ${value}`);
@@ -173,13 +182,16 @@ export function rfcAsWrittenRefundEpoch(t: SubmarineTiming, l1LapseHeight: numbe
 /**
  * Network timings. Esmeralda's L1 constants are read from its consensus constants (30 s blocks). `localnet` is the
  * qualified local pair: Minotari LocalNet (vn_epoch_length 10) and an Ootle LocalNet whose hybrid oracle takes its epochs
- * from it (devnet base_layer_confirmations 100); the mining, commit and reaction bounds are what the local orchestrator
- * (tools/submarine-localnet) guarantees by mining one block per round.
+ * from it. LocalNet runs Ootle's DEVNET consensus constants, whose `base_layer_confirmations` is 3 (tari-ootle 36c5360,
+ * `ConsensusConstants::devnet`); measured on the running pair: L1 height 751 ↔ epoch 74 = ⌊(751 − 3) / 10⌋. (An earlier
+ * profile used 100, the testnet value, which put every LocalNet epoch start 97 blocks later than it is — review finding
+ * R13; `clockConsistent` now refuses to fund or reveal when the observed epoch is ahead of the profile.) The mining,
+ * commit and reaction bounds are what the local orchestrator (tools/submarine-localnet) guarantees.
  */
 export const SUBMARINE_TIMING: Readonly<Record<'esmeralda' | 'mainnet' | 'localnet', SubmarineTiming>> = {
   localnet: {
     l1BlocksPerEpoch: 10,
-    epochLagBlocks: 100,
+    epochLagBlocks: 3,
     epochStartSlackBlocks: 10,
     l1MineDelayBlocks: 3,
     l2CommitDelayBlocks: 5,

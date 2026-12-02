@@ -203,7 +203,22 @@ async fn spend(
     signers: &[&Key],
     label: &str,
 ) -> Res<String> {
-    let built = build::spend_escrow(NETWORK.as_byte(), Epoch(max_epoch), escrow, leaf, to.bytes(), SPEND_FEE, sealer.bytes())
+    spend_with_fee(provider, escrow, leaf, max_epoch, to, sealer, signers, label, SPEND_FEE).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spend_with_fee(
+    provider: &mut IndexerProvider<OotleWallet>,
+    escrow: &Escrow,
+    leaf: EscrowSpend<'_>,
+    max_epoch: u64,
+    to: &Key,
+    sealer: &Key,
+    signers: &[&Key],
+    label: &str,
+    fee: u64,
+) -> Res<String> {
+    let built = build::spend_escrow(NETWORK.as_byte(), Epoch(max_epoch), escrow, leaf, to.bytes(), fee, sealer.bytes())
         .map_err(err("build spend"))?;
     let keys: Vec<RistrettoPublicKeyBytes> = signers.iter().map(|k| k.bytes()).collect();
     let message = build::authorization_message(&built.transaction, &sealer.bytes(), &keys);
@@ -461,39 +476,53 @@ async fn step(url: &str, args: &[&str]) -> Res<serde_json::Value> {
             let id = fund(&mut provider, &escrow, max_epoch.parse().map_err(err("max_epoch"))?).await?;
             Ok(serde_json::json!({ "txId": id, "commitmentHex": hex::encode(escrow.commitment().as_bytes()) }))
         },
-        ["claim-sha", spec, preimage, claim_key, max_epoch] => {
+        ["claim-sha", spec, preimage, claim_key, max_epoch, fee] => {
             let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
             let preimage: [u8; 32] = hex::decode(preimage).map_err(err("preimage"))?.try_into().map_err(|_| "preimage must be 32 bytes".to_string())?;
             let claim = keypair_file(claim_key)?;
             let (mut provider, _) = connect(url, None).await?;
             let seal = Key::random();
-            let id = spend(&mut provider, &escrow, EscrowSpend::ShaClaim { preimage: &preimage }, max_epoch.parse().map_err(err("max_epoch"))?, &claim, &seal, &[&claim], "claim").await?;
+            let fee = fee.parse().map_err(err("fee"))?;
+            let id = spend_with_fee(&mut provider, &escrow, EscrowSpend::ShaClaim { preimage: &preimage }, max_epoch.parse().map_err(err("max_epoch"))?, &claim, &seal, &[&claim], "claim", fee).await?;
             Ok(serde_json::json!({ "txId": id }))
         },
-        ["refund", spec, refund_key, max_epoch] => {
+        ["refund", spec, refund_key, max_epoch, fee] => {
             let escrow = Escrow::from_spec(read_json(spec)?).map_err(err("escrow"))?;
             let refund = keypair_file(refund_key)?;
             let (mut provider, _) = connect(url, None).await?;
-            let id = spend(&mut provider, &escrow, EscrowSpend::Refund, max_epoch.parse().map_err(err("max_epoch"))?, &refund, &refund, &[&refund], "refund").await?;
+            let fee = fee.parse().map_err(err("fee"))?;
+            let id = spend_with_fee(&mut provider, &escrow, EscrowSpend::Refund, max_epoch.parse().map_err(err("max_epoch"))?, &refund, &refund, &[&refund], "refund", fee).await?;
             Ok(serde_json::json!({ "txId": id }))
         },
         // The TARI seller's watcher: the transaction that spent the escrow, and the witness it revealed. Needs no
         // cooperation from the claimant: the claim is public once committed.
-        ["find-spend", commitment_hex] => {
+        ["find-spend", commitment_hex, stop_at] => {
             use tari_indexer_client::types::ListRecentTransactionsRequest;
             let client = IndexerRestApiClient::connect(url).map_err(err("indexer client"))?;
             let wanted = commitment_hex.to_lowercase();
-            // The indexer serves at most 100 per page; walk back up to 10 pages.
+            // Newest first, 100 per page (the indexer's maximum), back to `stop_at`: the escrow's funding transaction (the
+            // escrow cannot be spent before it exists) or the checkpoint a previous scan returned. Nothing older is
+            // read, and nothing newer is skipped, however long the watcher was away.
+            let stop_at = stop_at.to_lowercase();
             let mut entries = Vec::new();
             let mut last_id = None;
-            for _ in 0..10 {
+            let mut newest: Option<String> = None;
+            'pages: loop {
                 let page = client
                     .list_recent_transactions(ListRecentTransactionsRequest { limit: Some(100), last_id, source: None })
                     .await
                     .map_err(err("recent transactions"))?;
                 let n = page.transactions.len();
                 last_id = page.transactions.last().map(|e| e.transaction_id);
-                entries.extend(page.transactions);
+                for entry in page.transactions {
+                    let id = entry.transaction_id.to_string();
+                    newest.get_or_insert_with(|| id.clone());
+                    if id == stop_at {
+                        entries.push(entry);
+                        break 'pages;
+                    }
+                    entries.push(entry);
+                }
                 if n < 100 {
                     break;
                 }
@@ -514,7 +543,7 @@ async fn step(url: &str, args: &[&str]) -> Res<serde_json::Value> {
                     }
                 }
             }
-            Ok(serde_json::json!({ "txId": null }))
+            Ok(serde_json::json!({ "txId": null, "checkpoint": newest }))
         },
         // The escrow as the indexer can PROVE it (include_proof): Up, Down, or not found. A cached, unproven answer is
         // never taken for a spend.
@@ -559,7 +588,7 @@ async fn step(url: &str, args: &[&str]) -> Res<serde_json::Value> {
             let (data, _) = committed_spend(url, tx_id).await?;
             Ok(serde_json::json!({ "witnessDataHex": hex::encode(data) }))
         },
-        _ => Err("usage: <indexer> step new-key <out> | new-wallet <out> | epoch | spec <spec> | fund <spec> <wallet> <max_epoch> | claim-sha <spec> <preimage> <claim-key> <max_epoch> | refund <spec> <refund-key> <max_epoch> | read-witness <tx>".into()),
+        _ => Err("usage: <indexer> step new-key <out> | new-wallet <out> | epoch | spec <spec> | fund <spec> <wallet> <max_epoch> | claim-sha <spec> <preimage> <claim-key> <max_epoch> <fee> | refund <spec> <refund-key> <max_epoch> <fee> | escrow-observe <spec> | escrow-state <spec> | find-spend <commitment> <stop-at> | read-witness <tx>".into()),
     }
 }
 

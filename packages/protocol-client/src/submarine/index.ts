@@ -7,3 +7,5 @@ export * from './journal.js';
 export * from './l1Script.js';
 export * from './model.js';
 export * from './driver.js';
+export * from './capability.js';
+export * from './session.js';

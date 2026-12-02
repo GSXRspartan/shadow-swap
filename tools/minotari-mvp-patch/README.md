@@ -46,8 +46,10 @@ The functional change, in full:
   the same file (`service.rs:2762`).
 - Consensus enforces it: the range proof proves `value − promise ≥ 0` for exactly this
   commitment, and the metadata signature signs the promise. The test proves both directions.
-- Nothing new is disclosed: the amount is part of the swap's public terms, and the claimant's
-  wallet already recovers it from `encrypted_data` when it claims.
+- **Privacy cost (corrected 2026-12-01):** the promise is readable by anyone with a base node, so the
+  HTLC's XTM amount becomes public, not just known to the counterparty. The L2 escrow amount stays
+  hidden. See `docs/SUBMARINE_UPSTREAM_CHANGES.md` §1 for the review and the privacy-preserving
+  alternative (sharing the commitment opening with the counterparty off chain).
 - The claim and refund paths are unchanged and still pass (`test_htlc_send_and_claim`,
   `test_htlc_send_and_refund`, `test_htlc_send_and_claim_payment_id_fee`).
 

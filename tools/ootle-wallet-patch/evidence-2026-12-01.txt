@@ -1,0 +1,16 @@
+# 0001-wallet-PayTo-KeyAndConditions.patch on clean tari-ootle development @ 36c536008 (no other patch applied)
+$ git checkout 36c536008 && git am 0001-wallet-PayTo-KeyAndConditions.patch
+0740b0585 wallet: let an output commit both a key path and a condition tree (PayTo::KeyAndConditions)
+36c536008 fix(mempool): refuse a fee pool input the pool's claim key did not sign (#4093)
+
+$ cargo test -p tari_ootle_wallet_crypto --lib key_and_conditions
+running 1 test
+test stealth::tests::key_and_conditions_commits_both_paths ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 45 filtered out; finished in 0.00s
+
+$ cargo test -p tari_ootle_wallet_crypto --lib
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.10s
+
+$ cargo check -p ootle-rs
+    Checking ootle-rs v0.39.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 13s

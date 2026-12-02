@@ -1,0 +1,10 @@
+PASS  l1.base-node                                 tip 2472
+FAIL  l1.wallet                                    wallet 6.3.0-pre.6 is not known to build an HTLC that proves its amount; the counterparty would refuse it and the XTM would stay locked until the refund height
+PASS  l2.indexer http://127.0.0.1:18300            0.57.0 localnet, retention forever epochs (needs 74), gossip true, proofs true
+PASS  l2.epoch-agreement                           indexers report epochs 246 (decision epoch 246)
+PASS  clock.l1-l2                                  L1 tip 2472 implies epoch ~246; indexers say 246
+PASS  timing.feasible                              an HTLC funded now refunds at 3192; escrow epoch E = 315; the escrow could be funded by height 2480: in time
+PASS  gate.public-network                          LocalNet: the gate does not apply
+
+PREFLIGHT FAIL (localnet, xtmSeller). Read-only: nothing was signed or sent.
+exit 1

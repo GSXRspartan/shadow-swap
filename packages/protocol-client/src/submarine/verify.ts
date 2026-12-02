@@ -9,6 +9,7 @@
  */
 
 import type { SettlementProfile } from './protocol.js';
+import type { SubmarineTerms } from './transcript.js';
 
 export type VerifyResult = { readonly ok: true } | { readonly ok: false; readonly reasons: readonly string[] };
 
@@ -326,4 +327,29 @@ export function settlementState(answers: readonly OutputStateAnswer[]): 'unspent
   if (states.size === 0) return 'unknown';
   if (states.size > 1) return 'conflict';
   return [...states][0] as 'unspent' | 'spent' | 'absent';
+}
+
+// ---- what each party must compare the L1 leg against, from the terms alone ------------------------------------------
+
+/**
+ * The L1 HTLC as the TERMS require it, for `verifyObservedL1Output` in the sha256-stock-htlc profile. Every field comes
+ * from the bound transcript — never from the observed output or a counterparty message. (Measured: an integration that
+ * took the hash lock from the observed HTLC compared the HTLC with itself, and one that bound the tariSeller's lock from
+ * the xtmSeller's message would let a dishonest xtmSeller put a different lock on the escrow than on the HTLC, claim the
+ * TARI with a preimage the tariSeller cannot use on L1.) The tariSeller binds its lock from the HTLC script it read from
+ * chain; the xtmSeller from its own wallet's preimage. Throws while the lock is unbound.
+ */
+export function agreedShaL1Output(terms: SubmarineTerms): AgreedL1Output {
+  if (terms.profile !== 'sha256-stock-htlc' || terms.lock.kind !== 'sha256' || terms.l1.kind !== 'stock-htlc') {
+    throw new Error('not a sha256-stock-htlc swap');
+  }
+  if (terms.lock.hash === '0'.repeat(64)) throw new Error('the hash lock is not bound to the funded HTLC yet');
+  return {
+    profile: 'sha256-stock-htlc',
+    minimumValue: BigInt(terms.xtmAmountMicro),
+    lockHex: terms.lock.hash,
+    claimKeyHex: terms.tariSeller.l1ScriptKey,
+    minimumCloseHeight: 0,
+    refundWindowBlocks: terms.l1.refundWindowBlocks,
+  };
 }
