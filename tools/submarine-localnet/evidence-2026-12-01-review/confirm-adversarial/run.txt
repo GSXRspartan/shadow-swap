@@ -1,0 +1,22 @@
+started node and wallets in $WORK/l1
+ootle validator + indexer up (hybrid oracle on the Minotari localnet)
+01:00:19 [swap9] capability xtmSeller (wallet A 6.3.0-pre.6): OK
+01:00:19 [swap9] capability tariSeller (wallet B 6.3.0-pre.6): OK
+01:00:19 [swap9] watcher indexer: OK
+01:00:19 [swap9] swap set up: XTM_TO_TARI, xtmSeller = wallet A, tariSeller = wallet B, scenario xtm-lies-lock
+01:01:49 [swap9] xtmSeller: approved (auto-localnet) Lock your XTM in the Minotari HTLC — public: the XTM amount (public minimum value promise); the hash of your secret
+01:01:49 [swap9] [h150 e14] xtmSeller FUND_L1: HTLC funded: output 0b89ec22c019d07e…, tx 17974682518449218595
+01:01:50 [swap9] tariSeller: the board announces lock 3f8e1ef98a61…, the HTLC on chain locks on a3f008841b04…: binding to the chain
+01:01:50 [swap9] tariSeller: approved (auto-localnet) Lock your TARI in the Ootle escrow — public: a new escrow output on Ootle (its amount stays hidden)
+01:02:52 [swap9] [h161 e14] tariSeller FUND_L2: escrow funded at E = 83: tx 66efc1bfa0b1204e…
+01:02:55 [swap9] ADVERSARY: claiming the escrow with the decoy preimage was refused by Ootle: FAILED: [validator/indexer refusal; full text kept privately]
+01:13:20 [swap9] tariSeller: refund allowed from epoch 83; waiting for consensus (at 82) to reach it
+01:13:20 [swap9] tariSeller: refund allowed from epoch 83; waiting for consensus (at 82) to reach it
+01:13:21 [swap9] tariSeller: refund allowed from epoch 83; waiting for consensus (at 82) to reach it
+01:13:47 [swap9] xtmSeller: approved (auto-localnet) Refund your XTM
+01:13:47 [swap9] [h872 e86] xtmSeller BROADCAST_L1_REFUND: L1 HTLC refunded: tx 7142582486382062461
+01:13:47 [swap9] tariSeller: approved (auto-localnet) Refund your TARI
+01:14:07 [swap9] [h872 e86] tariSeller BROADCAST_L2_REFUND: escrow refunded: tx b3cee244fa67df51…
+01:14:09 [swap9] summary {"direction":"XTM_TO_TARI","scenario":"xtm-lies-lock","pair":{"xtmSeller":"A","tariSeller":"B"},"outcome":"settled","settled":true,"capability":{"xtmSeller":{"wallet":"A","version":"6.3.0-pre.6","ok":true,"reasons":[],"amountPromise":"attested-local-build"},"tariSeller":{"wallet":"B","version":"6.3.0-pre.6","ok":true,"reasons":[],"amountPromise":"attested-local-build"},"watcherIndexer":{"version":"0.57.0","ok":true,"reasons":[]}},"lock":{"xtmSellerBound":"a3f008841b040aade9774f2eaf7fc36fbc83eb658e43f0c16e295f3ebbe3f8d3","tariSellerBound":"a3f008841b040aade9774f2eaf7fc36fbc83eb658e43f0c16e295f3ebbe3f8d3","announcedOnBoard":"3f8e1ef98a610e2608d1f1a4b4170f06f7f92e742f347ab980c7138eaf5266ae"},"l1":{"output":"0b89ec22c019d07e11b3fc6f035ee1e0fac26add530a3d1f2eb67a78e5b86108","state":"SPENT","spentBy":"REFUND","confirmations":11},"l2":{"escrow":"spent","validator":"Down","indexerProof":{"state":"Down","verified":true},"escrowEpoch":83},"l1Txs":{"fund":"17974682518449218595","claim":null,"refund":"7142582486382062461"},"l2Txs":{"fund":"66efc1bfa0b1204e5adaad8a6392d2e817214506c64791d40cbb664625e325a6","claim":null,"refund":"b3cee244fa67df51f320ce55a306e920450e10a9b9320e5c6c855078b4855172","fundRetries":0},"adversary":{"decoyClaim":{"refused":"FAILED: [validator/indexer refusal; full text kept privately]
+swap9: {"direction":"XTM_TO_TARI","scenario":"xtm-lies-lock","pair":{"xtmSeller":"A","tariSeller":"B"},"outcome":"settled","settled":true,"capability":{"xtmSeller":{"wallet":"A","version":"6.3.0-pre.6","ok":true,"reasons":[],"amountPromise":"attested-local-build"},"tariSeller":{"wallet":"B","version":"6.3.0-pre.6","ok":true,"reasons":[],"amountPromise":"attested-local-build"},"watcherIndexer":{"version":"0.57.0","ok":true,"reasons":[]}},"lock":{"xtmSellerBound":"a3f008841b040aade9774f2eaf7fc36fbc83eb658e43f0c16e295f3ebbe3f8d3","tariSellerBound":"a3f008841b040aade9774f2eaf7fc36fbc83eb658e43f0c16e295f3ebbe3f8d3","announcedOnBoard":"3f8e1ef98a610e2608d1f1a4b4170f06f7f92e742f347ab980c7138eaf5266ae"},"l1":{"output":"0b89ec22c019d07e11b3fc6f035ee1e0fac26add530a3d1f2eb67a78e5b86108","state":"SPENT","spentBy":"REFUND","confirmations":11},"l2":{"escrow":"spent","validator":"Down","indexerProof":{"state":"Down","verified":true},"escrowEpoch":83},"l1Txs":{"fund":"17974682518449218595","claim":null,"refund":"7142582486382062461"},"l2Txs":{"fund":"66efc1bfa0b1204e5adaad8a6392d2e817214506c64791d40cbb664625e325a6","claim":null,"refund":"b3cee244fa67df51f320ce55a306e920450e10a9b9320e5c6c855078b4855172","fundRetries":0},"adversary":{"decoyClaim":{"refused":"FAILED: [validator/indexer refusal; full text kept privately]
+RUN-EXIT 0

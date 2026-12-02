@@ -21,7 +21,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { resolveMultiHopSwap, type PoolEdge, type RouteQuote } from '@tari-ootle/protocol-client';
 import { REVEALED_POOL_DISCLOSURE, ammRouteIntentBuilder, multiHopDisclosureFor, toAmmPreview, type AmmTransactionIntent } from '@tari-ootle/wallet-adapter';
 import { useApp } from '../state/AppContext.js';
-import { activeDeployment, venueOfPoolState } from '../services/protocolDeployment.js';
+import { activeDeployment, crossLayerAvailability, venueOfPoolState } from '../services/protocolDeployment.js';
+import { Link } from 'react-router-dom';
+import { TransactionState, transactionVisual } from '../components/TransactionState.js';
 import { executeSwap, newOperationId, IdentityChangedError, ReviewMismatchError, type ExecutionWallets } from '../services/execution.js';
 import { reviewFromAmmIntent } from '../lib/review.js';
 import { stealthInputFor } from '../services/stealthWithdraw.js';
@@ -53,7 +55,7 @@ interface AssetChoice {
 }
 
 export function SwapRoutesPage() {
-  const { config, wallet, market, readback, executionWallets, walletBridge, liveExecutionIdentity } = useApp();
+  const { config, wallet, market, readback, executionWallets, walletBridge, liveExecutionIdentity, balanceOf } = useApp();
   const [edges, setEdges] = useState<PoolEdge[]>([]);
   const [revealedEdges, setRevealedEdges] = useState<PoolEdge[]>([]);
   const [readError, setReadError] = useState<string | undefined>(undefined);
@@ -274,15 +276,21 @@ export function SwapRoutesPage() {
     }
   }, [selected, readback, executionWallets, walletBridge, liveExecutionIdentity, wallet, config.network]);
 
+  const fromBalance = fromAsset === undefined ? undefined : balanceOf(fromAsset.resource);
+  const deploymentForAside = activeDeployment(config.network);
+  const crossLayer = deploymentForAside === undefined ? { available: false as const, reason: 'The network generation has not been verified in this session, so no cross-layer template is trusted yet.' } : crossLayerAvailability(deploymentForAside);
+
   return (
     <div className="page-stack">
-      <Card>
-        <CardHeader title="Swap" />
-        {wallet.status !== 'CONNECTED' && <Notice tone="info" title="Connect a wallet">Quotes use your wallet's authoritative pool reads, so a wallet is needed to price a route.</Notice>}
+      <div className="ss-swap-layout">
+      <div className="ss-swap-main">
+      <Card className="ss-swap-card">
+        <CardHeader title="Swap" actions={<Badge tone="warn">Experimental · testnet</Badge>} />
+        {wallet.status !== 'CONNECTED' && <TransactionState {...transactionVisual('DISCONNECTED', "Quotes use your wallet's authoritative pool reads, so a wallet is needed to price a route. Connecting signs nothing.")} />}
         {readError !== undefined && <Notice tone="warn" title="Some pools could not be read">{readError}</Notice>}
-        <div className="form-grid">
+        <div className="ss-swap-fields">
           <label className="field">
-            <span className="field-label">From</span>
+            <span className="field-label">You pay</span>
             <select className="input" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Input asset">
               <option value="">Select asset</option>
               {assets.map((a) => (
@@ -291,7 +299,22 @@ export function SwapRoutesPage() {
             </select>
           </label>
           <label className="field">
-            <span className="field-label">To</span>
+            <span className="field-label">Amount</span>
+            <input className="input ss-amount" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Input amount" placeholder="0.0" />
+          </label>
+          <DataRow
+            label="Wallet balance"
+            value={fromAsset === undefined ? '—' : fromBalance === undefined ? UNAVAILABLE : `${formatUnits(fromBalance, fromAsset.decimals)} ${fromAsset.label}`}
+          />
+          <button
+            type="button"
+            className="ss-swap-flip"
+            aria-label="Swap input and output assets"
+            onClick={() => { setFrom(to); setTo(from); setAmount(''); }}
+            disabled={from === '' && to === ''}
+          >↓↑</button>
+          <label className="field">
+            <span className="field-label">You receive</span>
             <select className="input" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Output asset">
               <option value="">Select asset</option>
               {assets.filter((a) => a.resource !== from).map((a) => (
@@ -299,10 +322,7 @@ export function SwapRoutesPage() {
               ))}
             </select>
           </label>
-          <label className="field">
-            <span className="field-label">Amount</span>
-            <input className="input" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Input amount" placeholder="0.0" />
-          </label>
+          <DataRow label="Network" value="Ootle L2 → Ootle L2 · settles in one transaction" />
         </div>
       </Card>
 
@@ -364,7 +384,7 @@ export function SwapRoutesPage() {
                 <p className="muted">The route is re-read from your wallet immediately before review. Every hop settles in one transaction or none does.</p>
                 <button
                   type="button"
-                  className="button button-primary"
+                  className="btn btn--primary btn--block"
                   disabled={!submitEnabled}
                   onClick={() => void submit()}
                 >
@@ -379,6 +399,27 @@ export function SwapRoutesPage() {
         <Notice tone="info" title="No executable quote">{options.map((o) => o.reason).filter(Boolean).join(' ') || UNAVAILABLE}</Notice>
       )}
       {message !== undefined && <Notice tone={message.tone} title={message.title}>{message.detail}</Notice>}
+      </div>
+
+      <aside className="ss-swap-aside" aria-label="Route information">
+        <Card>
+          <CardHeader title="Routes on this network" />
+          <ul className="ss-aside-list">
+            <li><strong>Ootle AMM pools</strong> — experimental; every hop settles in one transaction or none does.</li>
+            <li><strong>Price &amp; slippage</strong> — quoted from an authoritative reserve read; the minimum received is enforced on-chain.</li>
+            <li><strong>Fees</strong> — pool fees go to liquidity providers; there is no developer fee. The network fee is shown by your wallet before you sign.</li>
+          </ul>
+        </Card>
+        <Card>
+          <CardHeader title="Cross-layer XTM ⇄ TARI" actions={<Badge tone="warn">{crossLayer.available ? 'Experimental' : 'Not available'}</Badge>} />
+          <p className="hint">
+            Minotari L1 XTM against Ootle L2 TARI is a separate, two-chain exchange with its own escrows and refund deadlines.
+            {crossLayer.available ? ' Both legs need a wallet that can sign them; the L1 leg needs your local L1 wallet.' : ` ${crossLayer.reason}`}
+          </p>
+          <Link className="btn btn--sm" to="/market">Open the cross-layer market →</Link>
+        </Card>
+      </aside>
+      </div>
 
       <P2POfferPanel {...(from !== '' ? { offeredResource: from } : {})} {...(to !== '' ? { requestedResource: to } : {})} />
     </div>

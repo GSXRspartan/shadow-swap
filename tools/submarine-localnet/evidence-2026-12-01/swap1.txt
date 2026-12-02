@@ -1,0 +1,24 @@
+19:46:02 swap set up: XTM_TO_TARI, xtmSeller = wallet A, tariSeller = wallet B
+19:46:02 [h757 e75] xtmSeller FUND_L1: HTLC funded: output d17225cd28c98244…, tx 17241567306576984370
+19:46:31 [h760 e75] tariSeller FUND_L2: escrow funded at E = 134: tx 71c19aaf649925dd…
+19:46:44 [h761 e75] xtmSeller BROADCAST_L2_CLAIM: escrow claimed (preimage revealed): tx 7a7096ff1bcb3e47…
+Error: Command failed: <work>/ootle057/target/debug/ootle-submarine-localnet http://127.0.0.1:18300 step find-spend be9df780f98cafe6967f56be974db7533c663a47ab77472bceeb2a3e45214a5d
+FAILED: recent transactions: ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions/recent?limit=500" }, details: Some("Limit cannot be greater than 100") }
+
+    at genericNodeError (node:internal/errors:983:15)
+    at wrappedFn (node:internal/errors:537:14)
+    at ChildProcess.exithandler (node:child_process:417:12)
+    at ChildProcess.emit (node:events:519:28)
+    at maybeClose (node:internal/child_process:1101:16)
+    at ChildProcess._handle.onexit (node:internal/child_process:304:5) {
+  code: 1,
+  killed: false,
+  signal: null,
+  cmd: '<work>/ootle057/target/debug/ootle-submarine-localnet http://127.0.0.1:18300 step find-spend be9df780f98cafe6967f56be974db7533c663a47ab77472bceeb2a3e45214a5d',
+  stdout: '',
+  stderr: 'FAILED: recent transactions: ErrorResponse { source: reqwest::Error { kind: Status(400, None), url: "http://127.0.0.1:18300/transactions/recent?limit=500" }, details: Some("Limit cannot be greater than 100") }\n'
+}
+---- resuming swap1 from its journals ----
+19:46:59 tariSeller: read the preimage from the committed escrow claim 7a7096ff1bcb3e47…
+19:46:59 [h762 e75] tariSeller BROADCAST_L1_CLAIM: L1 HTLC claimed with the preimage: tx 12098175519551773569
+19:47:00 summary {"direction":"XTM_TO_TARI","scenario":"complete","settled":true,"l1":{"output":"d17225cd28c98244d260e6cc5ef0406e2f30e6612cd057ba4be270b8cf0f7479","state":"SPENT","spentBy":"CLAIM","confirmations":3},"l2":{"escrow":"spent","validator":"Down","indexerProof":{"state":"Down","verified":true}},"l1Txs":{"fund":"17241567306576984370","claim":"12098175519551773569","refund":null},"l2Txs":{"fund":"71c19aaf649925dd2306100b35b012d2b83cb7d1c43af70dc32c14316ba8588a","claim":"7a7096ff1bcb3e47eea4b3e062c68fbe0e24c578b95e2941a1ecd739f85b7f49","refund":null},"balances":{"xtmSeller":{"available":"13823978108868","pendingIncoming":"55351457883","pendingOutgoing":"2000000","timelocked":"0"},"tariSeller":{"available":"184629809235","pendingIncoming":"1999585","pendingOutgoing":"0","timelocked":"0"}}}

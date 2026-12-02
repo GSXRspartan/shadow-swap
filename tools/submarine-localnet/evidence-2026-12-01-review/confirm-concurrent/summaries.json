@@ -1,0 +1,345 @@
+{
+ "swap5": {
+  "direction": "XTM_TO_TARI",
+  "scenario": "complete",
+  "pair": {
+   "xtmSeller": "A",
+   "tariSeller": "B"
+  },
+  "outcome": "settled",
+  "settled": true,
+  "capability": {
+   "xtmSeller": {
+    "wallet": "A",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "tariSeller": {
+    "wallet": "B",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "watcherIndexer": {
+    "version": "0.57.0",
+    "ok": true,
+    "reasons": []
+   }
+  },
+  "lock": {
+   "xtmSellerBound": "1cd9b53ca5f3524fbe878cab177bea7e0e4c675a065a44fce371d26e26d9b28a",
+   "tariSellerBound": "1cd9b53ca5f3524fbe878cab177bea7e0e4c675a065a44fce371d26e26d9b28a",
+   "announcedOnBoard": "1cd9b53ca5f3524fbe878cab177bea7e0e4c675a065a44fce371d26e26d9b28a"
+  },
+  "l1": {
+   "output": "b9b58df216020a284e31ad2cf4bdacd47a3c82a8e002f8a973c9c9af06f0d295",
+   "state": "SPENT",
+   "spentBy": "CLAIM",
+   "confirmations": 3
+  },
+  "l2": {
+   "escrow": "spent",
+   "validator": "Down",
+   "indexerProof": {
+    "state": "Down",
+    "verified": true
+   },
+   "escrowEpoch": 84
+  },
+  "l1Txs": {
+   "fund": "2546951011350338749",
+   "claim": "3414734397585202424",
+   "refund": null
+  },
+  "l2Txs": {
+   "fund": "8ccaf3b74e308de2b031e38769528a66ebcaeaa2c6943d683c9ddae19b575ade",
+   "claim": "a249ab35d7ea6321bcb106217572530b3cf3e191f73d3b5126bfd978157eea8c",
+   "refund": null,
+   "fundRetries": 0
+  },
+  "adversary": {
+   "decoyClaim": null,
+   "reusedHtlc": null,
+   "tariSellerRefusedL1": null,
+   "announcedLockIgnored": null
+  },
+  "escrowFirstSeenEpoch": {
+   "xtmSeller": 16,
+   "tariSeller": null
+  },
+  "balances": {
+   "xtmSeller": {
+    "available": "2603031146055",
+    "pendingIncoming": "55382075869",
+    "pendingOutgoing": "2000000",
+    "timelocked": "0"
+   },
+   "tariSeller": {
+    "available": "184623809305",
+    "pendingIncoming": "1999585",
+    "pendingOutgoing": "2000000",
+    "timelocked": "0"
+   }
+  }
+ },
+ "swap6": {
+  "direction": "TARI_TO_XTM",
+  "scenario": "complete",
+  "pair": {
+   "xtmSeller": "D",
+   "tariSeller": "C"
+  },
+  "outcome": "settled",
+  "settled": true,
+  "capability": {
+   "xtmSeller": {
+    "wallet": "D",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "tariSeller": {
+    "wallet": "C",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "watcherIndexer": {
+    "version": "0.57.0",
+    "ok": true,
+    "reasons": []
+   }
+  },
+  "lock": {
+   "xtmSellerBound": "4d189cf17acb49552aaf1266902845b94d271e44d82931bd7e1c877355a2062a",
+   "tariSellerBound": "4d189cf17acb49552aaf1266902845b94d271e44d82931bd7e1c877355a2062a",
+   "announcedOnBoard": "4d189cf17acb49552aaf1266902845b94d271e44d82931bd7e1c877355a2062a"
+  },
+  "l1": {
+   "output": "0cc5df1e1130b44b03ad702a3b2bfe1b11235aa721e0353f38acb2dc07e4ba09",
+   "state": "SPENT",
+   "spentBy": "CLAIM",
+   "confirmations": 3
+  },
+  "l2": {
+   "escrow": "spent",
+   "validator": "Down",
+   "indexerProof": {
+    "state": "Down",
+    "verified": true
+   },
+   "escrowEpoch": 84
+  },
+  "l1Txs": {
+   "fund": "11456558658410938577",
+   "claim": "15208792492933535979",
+   "refund": null
+  },
+  "l2Txs": {
+   "fund": "f97217130b066913357f06bd1085ae59e4562cdd60bb47d8740b1672a9612cb4",
+   "claim": "fee6d478522e04e6fa89af288a3c6336e6d3a848b2ed607e344e8ad975f12e09",
+   "refund": null,
+   "fundRetries": 0
+  },
+  "adversary": {
+   "decoyClaim": null,
+   "reusedHtlc": null,
+   "tariSellerRefusedL1": null,
+   "announcedLockIgnored": null
+  },
+  "escrowFirstSeenEpoch": {
+   "xtmSeller": 16,
+   "tariSeller": null
+  },
+  "balances": {
+   "xtmSeller": {
+    "available": "184620563505",
+    "pendingIncoming": "0",
+    "pendingOutgoing": "2000000",
+    "timelocked": "0"
+   },
+   "tariSeller": {
+    "available": "184624187165",
+    "pendingIncoming": "1999585",
+    "pendingOutgoing": "0",
+    "timelocked": "0"
+   }
+  }
+ },
+ "swap7": {
+  "direction": "TARI_TO_XTM",
+  "scenario": "complete",
+  "pair": {
+   "xtmSeller": "B",
+   "tariSeller": "A"
+  },
+  "outcome": "settled",
+  "settled": true,
+  "capability": {
+   "xtmSeller": {
+    "wallet": "B",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "tariSeller": {
+    "wallet": "A",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "watcherIndexer": {
+    "version": "0.57.0",
+    "ok": true,
+    "reasons": []
+   }
+  },
+  "lock": {
+   "xtmSellerBound": "5d0d836257126630d7a2220b5428a314ac4afacfa492560585fd570505e32c2d",
+   "tariSellerBound": "5d0d836257126630d7a2220b5428a314ac4afacfa492560585fd570505e32c2d",
+   "announcedOnBoard": "5d0d836257126630d7a2220b5428a314ac4afacfa492560585fd570505e32c2d"
+  },
+  "l1": {
+   "output": "b1e6105891b77107cd74804656654c68e1447e91e429532f3039ce55f127820a",
+   "state": "SPENT",
+   "spentBy": "CLAIM",
+   "confirmations": 3
+  },
+  "l2": {
+   "escrow": "spent",
+   "validator": "Down",
+   "indexerProof": {
+    "state": "Down",
+    "verified": true
+   },
+   "escrowEpoch": 84
+  },
+  "l1Txs": {
+   "fund": "3822041887974925624",
+   "claim": "14760002892523748658",
+   "refund": null
+  },
+  "l2Txs": {
+   "fund": "956f9c129c7d15a8329e70049054f2f33b456e34fa1423c76db2fd3455dddd66",
+   "claim": "a893fa0c1711c849047e69c9bee892daaeff1f9237ca6ad56ef9bff214b7096e",
+   "refund": null,
+   "fundRetries": 0
+  },
+  "adversary": {
+   "decoyClaim": null,
+   "reusedHtlc": null,
+   "tariSellerRefusedL1": null,
+   "announcedLockIgnored": null
+  },
+  "escrowFirstSeenEpoch": {
+   "xtmSeller": 16,
+   "tariSeller": null
+  },
+  "balances": {
+   "xtmSeller": {
+    "available": "184623809305",
+    "pendingIncoming": "1999585",
+    "pendingOutgoing": "2000000",
+    "timelocked": "0"
+   },
+   "tariSeller": {
+    "available": "2603031146055",
+    "pendingIncoming": "55382075869",
+    "pendingOutgoing": "2000000",
+    "timelocked": "0"
+   }
+  }
+ },
+ "swap8": {
+  "direction": "XTM_TO_TARI",
+  "scenario": "xtm-reuses-htlc",
+  "pair": {
+   "xtmSeller": "A",
+   "tariSeller": "B"
+  },
+  "outcome": "refused",
+  "settled": false,
+  "capability": {
+   "xtmSeller": {
+    "wallet": "A",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "tariSeller": {
+    "wallet": "B",
+    "version": "6.3.0-pre.6",
+    "ok": true,
+    "reasons": [],
+    "amountPromise": "attested-local-build"
+   },
+   "watcherIndexer": {
+    "version": "0.57.0",
+    "ok": true,
+    "reasons": []
+   }
+  },
+  "lock": {
+   "xtmSellerBound": "1cd9b53ca5f3524fbe878cab177bea7e0e4c675a065a44fce371d26e26d9b28a",
+   "tariSellerBound": "1cd9b53ca5f3524fbe878cab177bea7e0e4c675a065a44fce371d26e26d9b28a",
+   "announcedOnBoard": null
+  },
+  "l1": {
+   "output": "b9b58df216020a284e31ad2cf4bdacd47a3c82a8e002f8a973c9c9af06f0d295",
+   "state": "OUTPUT",
+   "spentBy": null,
+   "confirmations": 7
+  },
+  "l2": {
+   "escrow": "absent",
+   "validator": null,
+   "indexerProof": null,
+   "escrowEpoch": null
+  },
+  "l1Txs": {
+   "fund": null,
+   "claim": null,
+   "refund": null
+  },
+  "l2Txs": {
+   "fund": null,
+   "claim": null,
+   "refund": null,
+   "fundRetries": 0
+  },
+  "adversary": {
+   "decoyClaim": null,
+   "reusedHtlc": "b9b58df216020a284e31ad2cf4bdacd47a3c82a8e002f8a973c9c9af06f0d295",
+   "tariSellerRefusedL1": [
+    "the HTLC verifies, but it already backs another of this wallet's swaps"
+   ],
+   "announcedLockIgnored": null
+  },
+  "escrowFirstSeenEpoch": {
+   "xtmSeller": null,
+   "tariSeller": null
+  },
+  "balances": {
+   "xtmSeller": {
+    "available": "2529192818811",
+    "pendingIncoming": "55380269775",
+    "pendingOutgoing": "0",
+    "timelocked": "0"
+   },
+   "tariSeller": {
+    "available": "184625809305",
+    "pendingIncoming": "0",
+    "pendingOutgoing": "0",
+    "timelocked": "0"
+   }
+  }
+ }
+}

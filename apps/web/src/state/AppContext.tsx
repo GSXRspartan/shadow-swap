@@ -25,6 +25,7 @@ import { createOotleReadbackProvider } from '@tari-ootle/protocol-client';
 import { MarketDataService, type MarketDataBundle } from '../services/marketData.js';
 import type { WalletLegCapabilities } from '../lib/capabilities.js';
 import { presentHealth, aggregateHealth, type HealthPresentation } from '../lib/health.js';
+import { embeddingFacts, planWalletTransport, transportMismatch } from '../lib/walletTransport.js';
 import { TariProviderError, isTariInjected, onProviderInitialized, probeAvailability } from '../services/tariWindow.js';
 import type { TariWalletCapabilities } from '../services/tariDappTypes.js';
 import { UNAVAILABLE } from '../lib/format.js';
@@ -266,6 +267,17 @@ export function AppProvider({
     const bridge = bridgeRef.current ?? walletService.bridge();
     if (bridge === undefined) {
       setWallet((previous) => ({ ...previous, status: 'UNAVAILABLE', error: 'No Tari wallet provider is present on this page.' }));
+      return;
+    }
+    // Inside a wallet's own frame, an installed extension may also own `window.tari`. Approving
+    // a transaction there would sign with a different account than the wallet the user is
+    // looking at, so a mismatch is refused rather than used. See lib/walletTransport.ts.
+    const mismatch = transportMismatch(
+      planWalletTransport({ facts: embeddingFacts(), trustedOrigins: config.walletDappOrigins }),
+      bridge.providerObject(),
+    );
+    if (mismatch !== undefined) {
+      setWallet((previous) => ({ ...previous, status: 'UNAVAILABLE', error: mismatch }));
       return;
     }
     setWallet((previous) => ({ ...previous, status: 'CONNECTING', error: undefined }));

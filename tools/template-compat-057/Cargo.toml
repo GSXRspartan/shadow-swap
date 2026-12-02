@@ -1,0 +1,16 @@
+[package]
+name = "template-compat-057"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Runs the Ootle v0.57.0 engine's PUBLICATION admission on a template WASM, and derives the binary hash and address with v0.57.0's own functions. Answers whether an artifact built against an older cohort would be accepted by a current network."
+
+# Not a workspace member and not in CI: it compiles a second, different tari-ootle cohort.
+[workspace]
+
+[dependencies]
+tari_engine = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_engine_types = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_template_lib = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+tari_template_abi = { git = "https://github.com/tari-project/tari-ootle.git", tag = "v0.57.0" }
+sha2 = "0.10"

@@ -83,7 +83,11 @@ test('secrets: no secret-bearing protocol field is read, logged, or rendered by 
     // and construct it. All five are the defence, not a leak.
     const relative = path.relative(appRoot, file).split(path.sep).join('/');
     const isDetector = /^src\/(lib\/(errorMessage|storage|pendingRequests)|services\/(ootleHtlcLeg|tariWindow))\.ts$/.test(relative);
-    const isHtlcClaimFile = /^src\/services\/(ootleHtlcLeg|tariWindow|tariDappTypes)\.ts$/.test(relative);
+    // tariWindowL1Provider is the L1 analog of tariWindow: it names preimageHex to
+    // forward a caller-supplied preimage to tari_l1HtlcClaim, and walletPreimageHex
+    // to read back the wallet-generated preimage from tari_l1HtlcInit (a value the
+    // wallet generates, never this code). Both are transient and never persisted.
+    const isHtlcClaimFile = /^src\/services\/(ootleHtlcLeg|tariWindow|tariDappTypes|tariWindowL1Provider)\.ts$/.test(relative);
     const codeLines = text
       .split('\n')
       .filter((line) => !line.trim().startsWith('*') && !line.trim().startsWith('//') && !line.trim().startsWith('/*'))
@@ -94,12 +98,16 @@ test('secrets: no secret-bearing protocol field is read, logged, or rendered by 
       // construct the wallet request, so for those files the rule is the
       // property, not the word: the secret is a transient argument, never
       // persisted, never in a URL, never a literal.
-      if (isHtlcClaimFile && field === 'preimageHex') {
+      if (isHtlcClaimFile && (field === 'preimageHex' || field === 'walletPreimageHex')) {
+        // Allow preimageHex and walletPreimageHex in the wallet boundary files
+        // (tariWindow.ts, ootleHtlcLeg.ts, tariDappTypes.ts, tariWindowL1Provider.ts)
+        // with property-level checks: they must never reach storage, a URL or an invitation,
+        // and must never be assigned a literal hex string.
         const lines = codeLines.split('\n').filter((line) => line.includes(field));
         for (const line of lines) {
           assert.equal(/localStorage|sessionStorage|setItem|history\.|location\.|encodeInvitation|invitationFromChain/.test(line), false, `${relative}: a preimage must never reach storage, a URL or an invitation: ${line.trim()}`);
         }
-        assert.equal(/preimageHex\s*[:=]\s*["'][0-9a-zA-Z]{16,}["']/.test(codeLines), false, `${relative}: a preimage field must never be initialised with a literal value`);
+        assert.equal(new RegExp(`${field}\\s*[:=]\\s*["'][0-9a-zA-Z]{16,}["']`).test(codeLines), false, `${relative}: a preimage field must never be initialised with a literal value`);
         continue;
       }
       if (isDetector) {

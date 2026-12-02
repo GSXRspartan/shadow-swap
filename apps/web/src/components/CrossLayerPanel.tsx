@@ -188,9 +188,9 @@ export function CrossLayerPanel() {
         <span className="field-label">Burn proof (JSON)</span>
         <textarea className="input mono" rows={3} value={text} onChange={(e) => setText(e.target.value)} aria-label="Burn proof" placeholder='{"claim_proof":{…},"encrypted_data":"…","mined_in_epoch":…}' />
       </label>
-      <div className="button-row">
-        <button type="button" className="button" disabled={text.trim() === '' || ownerKey === undefined} onClick={() => loadProof(text)}>Check this proof</button>
-        <label className="button">
+      <div className="row" style={{ gap: 'var(--s-2)', flexWrap: 'wrap' }}>
+        <button type="button" className="btn" disabled={text.trim() === '' || ownerKey === undefined} onClick={() => loadProof(text)}>Check this proof</button>
+        <label className="btn">
           Open a file
           <input
             type="file"
@@ -244,14 +244,14 @@ export function CrossLayerPanel() {
               <p className="muted">Run this against your own walletd — dry run first, then with <code>dry_run: false</code>:</p>
               <pre className="mono" aria-label="Claim command">{JSON.stringify({ jsonrpc: '2.0', id: 1, method: call.method, params: call.params }, null, 2)}</pre>
               <p className="hint">{call.note}</p>
-              <button type="button" className="button" onClick={() => setRecord((p) => (p === undefined ? p : reportClaimSubmitted(p)))}>
+              <button type="button" className="btn" onClick={() => setRecord((p) => (p === undefined ? p : reportClaimSubmitted(p)))}>
                 I have submitted the claim
               </button>
             </>
           )}
           <h3>4. Confirm the funds arrived</h3>
           <p className="muted">Checked by reading this account&apos;s own balance on chain. Nothing else counts as confirmation.</p>
-          <button type="button" className="button" disabled={busy || wallet.status !== 'CONNECTED'} onClick={() => void checkReceipt()}>
+          <button type="button" className="btn" disabled={busy || wallet.status !== 'CONNECTED'} onClick={() => void checkReceipt()}>
             {busy ? 'Reading your balance…' : 'Check for the claimed funds'}
           </button>
           {record.stage === 'CLAIMED_CONFIRMED_ON_CHAIN' && (

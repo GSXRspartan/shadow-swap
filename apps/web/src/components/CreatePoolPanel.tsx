@@ -139,7 +139,7 @@ export function CreatePoolPanel() {
           <DataRow label="Locked forever" value={`${preview.lockedShares} LP (the template's first-depositor defence; never redeemable by anyone)`} />
           <DataRow label="Fee" value={`${PUBLIC_POOL_FEE_BPS} bps per swap, retained by LPs. No owner, no admin, no protocol fee.`} />
           <p className="muted">One transaction creates the pool and deposits both sides; you pay the network fee shown by your wallet.</p>
-          <button type="button" className="button button-primary" disabled={busy || blocked !== undefined || existing !== undefined} onClick={() => void submit()}>
+          <button type="button" className="btn btn--primary" disabled={busy || blocked !== undefined || existing !== undefined} onClick={() => void submit()}>
             {busy ? 'Waiting for wallet…' : 'Review and create pool'}
           </button>
         </>

@@ -37,6 +37,7 @@ import {
   describeOfferForMaker,
   displayState,
   emptyBook,
+  encodeCrossLayerInvitation,
   lapseExpired,
   makerEscrowChain,
   marketplaceCurrentEpoch,
@@ -155,6 +156,10 @@ export function MakerInventoryPanel() {
   const [error, setError] = useState<string | undefined>(undefined);
   const [note, setNote] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  // { commitmentId, text } when an invitation has been generated for a specific commitment.
+  const [generatedInvitation, setGeneratedInvitation] = useState<{ commitmentId: string; text: string } | undefined>(undefined);
+  /** How long (seconds) the generated invitation is valid. 0 = no expiry. */
+  const [quoteValiditySecs, setQuoteValiditySecs] = useState(300);
 
   const account = wallet.account;
   const payOutChain: Chain = makerEscrowChain(direction);
@@ -373,6 +378,57 @@ export function MakerInventoryPanel() {
     setNote('Expired promises have been swept. A promise that lapsed never moved any coins, so its inventory is free again. An expired ESCROW is different: it is listed below and needs its own refund transaction.');
   };
 
+  /** Reads the maker's funded escrow from chain and encodes a shareable invitation with the
+   *  taker's identifiers and optional wall-clock expiry. */
+  const generateInvitation = useCallback(async (commitmentId: string) => {
+    setError(undefined);
+    setNote(undefined);
+    setGeneratedInvitation(undefined);
+    setBusy(true);
+    try {
+      const bridge = walletBridge();
+      const reader = bridge?.substateReader('EXECUTION');
+      const readRaw = reader?.readRaw;
+      if (readRaw === undefined || reader === undefined) {
+        throw new Error('This wallet cannot serve substate reads; the escrow must be read from chain to build an invitation.');
+      }
+      const commitment = book.commitments.find((c) => c.commitmentId === commitmentId);
+      if (commitment === undefined || commitment.escrow === undefined) {
+        throw new Error('This commitment has no recorded escrow. Verify the escrow first.');
+      }
+      const entry = book.entries.find((e) => e.offer.terms.offerId === commitment.offerId);
+      if (entry === undefined) throw new Error('Offer not found in this book.');
+      const escrow = await decodeCrossLayerEscrow({ read: (id: string) => readRaw.call(reader, id) }, commitment.escrow.leg);
+      const deployed = config.network; // used for network field
+      const quoteExpiresAtMs: number | undefined = quoteValiditySecs > 0 ? Date.now() + quoteValiditySecs * 1_000 : undefined;
+      const terms = entry.offer.terms;
+      const text = encodeCrossLayerInvitation({
+        v: 1,
+        swapId: commitment.commitmentId,
+        direction: terms.direction,
+        network: deployed,
+        generation: 'esmeralda-gen1',
+        makerL2PublicKey: account ?? '',
+        makerL1Address: terms.makerL1Address,
+        fundedLeg: escrow.component,
+        hashLockHex: escrow.hashLockHex,
+        l2RawAmount: commitment.payOutChain === 'L2' ? commitment.payOutRaw : commitment.takeInRaw,
+        l1MicroAmount: commitment.payOutChain === 'L1' ? commitment.payOutRaw : commitment.takeInRaw,
+        minFillRaw: terms.minFillRaw,
+        maxFillRaw: terms.maxFillRaw,
+        l2ExpiresAtEpoch: escrow.expiresAtEpoch,
+        l1RefundHeight: 0,
+        ...(quoteExpiresAtMs !== undefined ? { quoteExpiresAtMs } : {}),
+      });
+      setGeneratedInvitation({ commitmentId, text });
+      setNote(`Invitation generated. It is valid for ${quoteValiditySecs > 0 ? `${quoteValiditySecs}s from now` : 'no wall-clock limit set'}. Share it with the taker; they paste it into the "Take an offer" panel.`);
+    } catch (e) {
+      setError(normalizeError({ error: e }).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [book, account, config.network, walletBridge, quoteValiditySecs]);
+
   const recordRefund = (commitmentId: string, evidence: string) => {
     const result = settleCommitment(book, commitmentId, 'REFUNDED', evidence, position);
     if (!result.ok) {
@@ -558,7 +614,7 @@ export function MakerInventoryPanel() {
           <Notice tone="info" title="No quote at this size">{preview.refusal}</Notice>
         )}
 
-        <button type="button" className="button" onClick={publish} disabled={payOutChain === 'L1' || available === undefined}>
+        <button type="button" className="btn btn--primary" onClick={publish} disabled={payOutChain === 'L1' || available === undefined}>
           Publish this advertisement
         </button>
       </Card>
@@ -659,7 +715,7 @@ export function MakerInventoryPanel() {
             <input className="input" value={taker.sizeRaw} onChange={(e) => setTaker((p) => ({ ...p, sizeRaw: e.target.value }))} inputMode="numeric" />
           </label>
         </div>
-        <button type="button" className="button" onClick={match} disabled={selected === undefined}>
+        <button type="button" className="btn btn--primary" onClick={match} disabled={selected === undefined}>
           Promise this payout
         </button>
 
@@ -678,6 +734,35 @@ export function MakerInventoryPanel() {
               <DataRow label="Lapses at" value={c.state === 'COMMITTED' ? `epoch ${c.expiresAtEpoch}` : '—'} />
               <DataRow label="Escrow" value={c.escrow === undefined ? 'not funded' : formatAddress(c.escrow.leg)} />
               <DataRow label="Escrow deadline" value={c.escrowDeadline === undefined ? '—' : String(c.escrowDeadline)} />
+              {c.state === 'ESCROWED' && (
+                <>
+                  <div className="row" style={{ gap: 'var(--s-2)', alignItems: 'center', flexWrap: 'wrap' }}>
+                    <label className="field" style={{ flex: 'none' }}>
+                      <span className="field-label">Invitation validity (seconds; 0 = no expiry)</span>
+                      <input className="input" type="number" min={0} value={quoteValiditySecs} onChange={(e) => setQuoteValiditySecs(Number(e.target.value))} style={{ width: '8ch' }} />
+                    </label>
+                    <button type="button" className="btn btn--sm btn--primary" onClick={() => void generateInvitation(c.commitmentId)} disabled={busy}>
+                      Generate invitation
+                    </button>
+                  </div>
+                  {generatedInvitation?.commitmentId === c.commitmentId && (
+                    <>
+                      <label className="field">
+                        <span className="field-label">Invitation text — share this with the taker</span>
+                        <textarea
+                          className="input"
+                          rows={4}
+                          readOnly
+                          value={generatedInvitation.text}
+                          onClick={(e) => (e.target as HTMLTextAreaElement).select()}
+                          aria-label="Generated invitation"
+                        />
+                      </label>
+                      <p className="hint">The taker pastes this into the "Take an offer" panel. The invitation includes your funded escrow address and hash lock so the taker can verify everything against chain before committing.</p>
+                    </>
+                  )}
+                </>
+              )}
               {c.state === 'COMMITTED' && (
                 <>
                   <label className="field">

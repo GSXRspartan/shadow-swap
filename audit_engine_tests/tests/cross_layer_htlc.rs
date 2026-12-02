@@ -30,11 +30,21 @@
 //   h09 asset identity: whatever is escrowed is exactly what is delivered, type preserved
 //       (public fungible AND created-Stealth, the asset an exiting L2 holder actually has)
 //   h10 a blinded Confidential bucket cannot fund an escrow
+//   h11 no premature disclosure: nothing is published by funding, by a refused claim (wrong
+//       preimage, wrong signer, too late) or by a refund — only a successful claim publishes
+//   h12 the published preimage is CURRENT STATE, not history: it survives later epochs and
+//       unrelated transactions, so recovering it never depends on transaction-body retention
+//   h13 THE FAILURE THIS TEMPLATE CANNOT ADDRESS: once the escrow expires, a funder holding a
+//       preimage leaked by a claim that never committed refunds this leg and keeps the preimage,
+//       and the claimant has no call that could have stopped it. See
+//       docs/CROSS_LAYER_ATOMICITY_REVIEW.md
 //
 // The template also asserts `locked_amount().is_zero()`, and that one is NOT tested here: the
 // test tooling has no way to hand a template a bucket with a locked portion, so there is no way
 // to drive the branch. It is a defensive assert with no coverage, and saying so is better than
 // listing it as proven. (`revealed_asset_pool` carries the same untested assert.)
+// `htlc_engine_057` is set by audit_engine_tests_057/build.rs, which runs this same file on v0.57.0.
+#![allow(unexpected_cfgs)]
 use ootle_byte_type::ToByteType;
 use sha2::{Digest, Sha256};
 use tari_crypto::{
@@ -54,6 +64,14 @@ use tari_template_test_tooling::support::value_proof::value_proofs_for_commitmen
 use tari_template_test_tooling::TemplateTest;
 
 const CRATE_PATH: &str = env!("CARGO_MANIFEST_DIR");
+/// The template crate to compile, relative to CRATE_PATH. This file is also the v0.57.0 suite
+/// (`audit_engine_tests_057/tests/cross_layer_htlc.rs` is a symlink to it); that crate's build.rs
+/// points this at a manifest pinning v0.57.0 whose `[lib] path` is the SAME `lib.rs`. Unset, it is
+/// the v0.50.1 template itself.
+const HTLC_TEMPLATE_DIR: &str = match option_env!("CROSS_LAYER_HTLC_TEMPLATE_DIR") {
+    Some(dir) => dir,
+    None => "../templates/cross_layer_htlc",
+};
 /// An L1 output hash stands in for the counterparty leg; the template records it, never reads it.
 const L1_LEG: &str = "ab00000000000000000000000000000000000000000000000000000000000001";
 
@@ -67,16 +85,65 @@ struct World {
     claimant_key: RistrettoSecretKey,
 }
 
+const HELPER_TEMPLATES: [&str; 3] = [
+    "templates/faucet",
+    "templates/stealth_probe",
+    "templates/confidential_probe",
+];
+
+/// The escrow template under test.
+///
+/// By default it is compiled from source (`HTLC_TEMPLATE_DIR`) beside the helper templates.
+///
+/// With `CROSS_LAYER_HTLC_PUBLISHED_WASM` set it is NOT compiled: the suite runs against those
+/// exact bytes — the walletd-optimised artifact an operator publishes — after the engine's own
+/// publication admission, under the address the engine derives from them. Execution semantics are
+/// then pinned for the bytes the network would hold rather than for a recompilation of their
+/// source. With `CROSS_LAYER_HTLC_PUBLISHED_SHA256` also set, the file is checked first, so a wrong
+/// file fails loudly instead of qualifying something else.
+fn harness() -> TemplateTest {
+    let Ok(path) = std::env::var("CROSS_LAYER_HTLC_PUBLISHED_WASM") else {
+        return TemplateTest::new(
+            CRATE_PATH,
+            std::iter::once(HTLC_TEMPLATE_DIR).chain(HELPER_TEMPLATES),
+        );
+    };
+    let code = std::fs::read(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
+    if let Ok(expected) = std::env::var("CROSS_LAYER_HTLC_PUBLISHED_SHA256") {
+        let got: String = Sha256::digest(&code)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(got, expected.to_lowercase(), "{path} is not the artifact named");
+    }
+    let mut builder = tari_template_test_tooling::Package::builder();
+    builder.add_all_builtin_templates();
+    for helper in HELPER_TEMPLATES {
+        builder.add_template(std::path::Path::new(CRATE_PATH).join(helper));
+    }
+    let address = tari_engine_types::hashing::hash_template_code(&code);
+    let loaded = admit(&code).unwrap_or_else(|e| panic!("publication admission refused {path}: {e}"));
+    builder.add_loaded_template(address, loaded);
+    let mut t = TemplateTest::from_package(builder.build());
+    t.bootstrap_state();
+    t
+}
+
+/// The cohort's own PUBLICATION admission. v0.57.0 merged validation and loading.
+#[cfg(htlc_engine_057)]
+fn admit(code: &[u8]) -> Result<tari_engine::template::LoadedTemplate, String> {
+    tari_engine::wasm::WasmModule::validate_and_load(code).map_err(|e| e.to_string())
+}
+
+/// The cohort's own PUBLICATION admission (v0.50.1: validate, then load).
+#[cfg(not(htlc_engine_057))]
+fn admit(code: &[u8]) -> Result<tari_engine::template::LoadedTemplate, String> {
+    tari_engine::wasm::WasmModule::validate_code(code).map_err(|e| e.to_string())?;
+    tari_engine::wasm::WasmModule::load_template_from_code(code).map_err(|e| e.to_string())
+}
+
 fn world() -> World {
-    let mut t = TemplateTest::new(
-        CRATE_PATH,
-        [
-            "../templates/cross_layer_htlc",
-            "templates/faucet",
-            "templates/stealth_probe",
-            "templates/confidential_probe",
-        ],
-    );
+    let mut t = harness();
     // `rule!(public_key(..))` is satisfied by the transaction signer's key proof.
     t.enable_auto_add_proofs_from_signers();
     // A definite starting epoch, so every deadline in these tests is exact rather than relative
@@ -715,5 +782,182 @@ fn h10_a_bucket_carrying_blinded_commitments_cannot_fund_an_escrow() {
     assert!(
         reason.contains("no confidential commitments"),
         "a blinded bucket must be refused before anything is escrowed: {reason}"
+    );
+}
+
+fn revealed(w: &mut World, htlc: ComponentAddress) -> Option<Vec<u8>> {
+    w.t.call_method(htlc, "revealed_preimage", args![], vec![])
+}
+
+#[test]
+fn h11_nothing_is_disclosed_until_a_successful_claim() {
+    let mut w = world();
+    let claimant_pk = pk(&w.claimant_key);
+    let funder_acct = w.funder;
+    let x = fungible(&mut w, "TARI", funder_acct);
+    let (preimage, hash) = l1_preimage_and_hash();
+    let htlc = fund(&mut w, x, 1_000, hash, claimant_pk, 20, L1_LEG);
+    assert_eq!(revealed(&mut w, htlc), None, "funding publishes nothing");
+
+    // A wrong preimage is refused and publishes nothing.
+    let (wrong, _) = l1_preimage_and_hash();
+    let tx = claim_tx(&w, htlc, &wrong);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_failure(tx, vec![p]);
+    assert_eq!(
+        revealed(&mut w, htlc),
+        None,
+        "a refused claim publishes nothing"
+    );
+
+    // The RIGHT preimage from the WRONG signer is refused, and is not published either: a
+    // third party who learned it cannot make the escrow disclose or move.
+    let (acct, key) = (w.funder, w.funder_key.clone());
+    let tx =
+        w.t.transaction()
+            .call_method(htlc, "claim", args![preimage.clone()])
+            .put_last_instruction_output_on_workspace("out")
+            .call_method(acct, "deposit", args![Workspace("out")])
+            .build_and_seal(&key);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_failure(tx, vec![p]);
+    assert_eq!(
+        revealed(&mut w, htlc),
+        None,
+        "an unauthorised claim publishes nothing"
+    );
+
+    // A claim after expiry is refused, and a refund then succeeds without publishing anything.
+    set_epoch(&mut w, 20);
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_failure(tx, vec![p]);
+    assert_eq!(
+        revealed(&mut w, htlc),
+        None,
+        "a late claim publishes nothing"
+    );
+    let tx = refund_tx(&w, htlc);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+    assert_eq!(revealed(&mut w, htlc), None, "a refund publishes nothing");
+}
+
+#[test]
+fn h12_the_published_preimage_is_current_state_and_outlives_later_activity() {
+    let mut w = world();
+    let claimant_pk = pk(&w.claimant_key);
+    let funder_acct = w.funder;
+    let x = fungible(&mut w, "TARI", funder_acct);
+    let (preimage, hash) = l1_preimage_and_hash();
+    let htlc = fund(&mut w, x, 5_000, hash, claimant_pk, 20, L1_LEG);
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+
+    // Time passes far beyond every deadline, and unrelated escrows are funded, claimed and
+    // refunded around it. None of that may disturb what this escrow published.
+    set_epoch(&mut w, 10_000);
+    let (other_preimage, other_hash) = l1_preimage_and_hash();
+    let other = fund(&mut w, x, 7, other_hash, claimant_pk, 10_050, L1_LEG);
+    let tx = claim_tx(&w, other, &other_preimage);
+    let p = w.claimant_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+    let (_, third_hash) = l1_preimage_and_hash();
+    let third = fund(&mut w, x, 9, third_hash, claimant_pk, 10_001, L1_LEG);
+    set_epoch(&mut w, 10_001);
+    let tx = refund_tx(&w, third);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+
+    // Read the way a counterparty would recover it: from the component's CURRENT substate.
+    assert_eq!(
+        revealed(&mut w, htlc).as_deref(),
+        Some(preimage.as_slice()),
+        "the preimage must still be readable from current state"
+    );
+    assert_eq!(
+        revealed(&mut w, other).as_deref(),
+        Some(other_preimage.as_slice())
+    );
+    assert_eq!(revealed(&mut w, third), None);
+    let digest: [u8; 32] = Sha256::digest(&preimage).into();
+    assert_eq!(
+        Hash32::from_array(digest),
+        hash,
+        "and it still opens the L1 hash lock"
+    );
+    // And the escrow is still settled exactly once: replaying the claim with the published
+    // preimage is refused, so recovering the witness can never re-open the escrow.
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    let reason = format!("{:?}", w.t.execute_expect_failure(tx, vec![p]));
+    assert!(reason.contains("already been settled"), "{reason}");
+}
+
+#[test]
+fn h13_a_leaked_preimage_gives_the_claimant_no_protection_once_the_escrow_expires() {
+    // The loss scenario, executed in the engine rather than argued about.
+    //
+    // A claim carries its preimage in the transaction body, and Ootle gossips every transaction on
+    // one network-wide topic BEFORE executing it (`p2p/src/gossip.rs`: TRANSACTION_TOPIC, "shared by
+    // every node that participates in the transaction mesh — validators and indexers alike"), which
+    // any indexer subscribes to. So a counterparty obtains the preimage from a claim that never
+    // commits. Whether that claim failed for fees, for an expiry it raced, or because a third party
+    // deliberately write-locked this component, the engine sees the same thing: no claim, and a
+    // preimage that is public off-chain while the escrow is untouched.
+    //
+    // This test pins what the template then does, and what it CANNOT do.
+    let mut w = world();
+    let claimant_pk = pk(&w.claimant_key);
+    let funder_acct = w.funder;
+    let x = fungible(&mut w, "TARI", funder_acct);
+    let (preimage, hash) = l1_preimage_and_hash();
+    let htlc = fund(&mut w, x, 1_000_000, hash, claimant_pk, 20, L1_LEG);
+
+    // The claimant's claim did not commit, so NOTHING on chain records the disclosure. An observer
+    // reading only L2 state cannot tell a leaked secret from an unused one — which is exactly why
+    // the client has to assume the worst the moment it hands a claim to a wallet.
+    let before: Option<Vec<u8>> = w.t.call_method(htlc, "revealed_preimage", args![], vec![]);
+    assert!(before.is_none(), "a claim that never committed records nothing");
+
+    // There is no call the claimant could make to reserve this escrow, block the refund, or
+    // register that it holds the preimage. The callable surface is fund/claim/refund/terms/
+    // revealed_preimage and nothing else (p01 pins the exact set), so no amount of client-side
+    // care can create a defence that the template does not offer.
+    for defence in ["reserve", "extend", "lock", "register_preimage"] {
+        let tx = w
+            .t
+            .transaction()
+            .call_method(htlc, defence, args![])
+            .build_and_seal(&w.claimant_key);
+        let p = w.claimant_proof.clone();
+        w.t.execute_expect_failure(tx, vec![p]);
+    }
+
+    // The escrow expires with the preimage public and the funds untouched.
+    set_epoch(&mut w, 20);
+    let tx = claim_tx(&w, htlc, &preimage);
+    let p = w.claimant_proof.clone();
+    let reason = format!("{:?}", w.t.execute_expect_failure(tx, vec![p]));
+    assert!(reason.contains("expired"), "{reason}");
+
+    // The funder refunds in full, and the preimage it leaked still opens the other leg: it holds
+    // this leg's funds AND the secret for the counterparty leg. That is the loss, and it is the
+    // template behaving exactly as specified — h04/h05/h06 require this refund to succeed.
+    let funder_before = balance(&mut w, funder_acct, x);
+    let tx = refund_tx(&w, htlc);
+    let p = w.funder_proof.clone();
+    w.t.execute_expect_success(tx, vec![p]);
+    assert_eq!(
+        balance(&mut w, funder_acct, x) - funder_before,
+        Amount::from(1_000_000u64),
+        "the funder recovers the whole escrow"
+    );
+    let digest: [u8; 32] = Sha256::digest(&preimage).into();
+    assert_eq!(
+        Hash32::from_array(digest),
+        hash,
+        "and the preimage it leaked is a valid opening of the hash both legs commit to"
     );
 }

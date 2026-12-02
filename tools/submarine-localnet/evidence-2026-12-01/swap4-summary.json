@@ -1,0 +1,40 @@
+{
+  "direction": "XTM_TO_TARI",
+  "scenario": "complete",
+  "settled": true,
+  "l1": {
+    "output": "995f44cc68892524dcb8331232d8ecde1492e1707dcc57e8a803597b245794f3",
+    "state": "SPENT",
+    "spentBy": "REFUND",
+    "confirmations": 11
+  },
+  "l2": {
+    "escrow": "absent",
+    "validator": null,
+    "indexerProof": null
+  },
+  "l1Txs": {
+    "fund": "547477067103718548",
+    "claim": null,
+    "refund": "9161776758836004894"
+  },
+  "l2Txs": {
+    "fund": null,
+    "claim": null,
+    "refund": null
+  },
+  "balances": {
+    "xtmSeller": {
+      "available": "59181205147176",
+      "pendingIncoming": "637089000000",
+      "pendingOutgoing": "2000000",
+      "timelocked": "0"
+    },
+    "tariSeller": {
+      "available": "184629808060",
+      "pendingIncoming": "0",
+      "pendingOutgoing": "0",
+      "timelocked": "0"
+    }
+  }
+}

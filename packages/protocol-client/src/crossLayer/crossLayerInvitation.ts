@@ -51,6 +51,13 @@ export interface CrossLayerInvitation {
   /** Absolute deadlines, both derived rather than chosen. */
   readonly l2ExpiresAtEpoch: number;
   readonly l1RefundHeight: number;
+  /**
+   * Unix milliseconds after which the maker considers their quoted price stale and may withdraw
+   * the escrow. A taker must not fund after this time: the maker may have already begun
+   * recovering the funded leg. The check here uses QUOTE_ACCEPTANCE_BUFFER_MS (30 s) of margin.
+   * Optional; when absent, no wall-clock expiry is enforced (the on-chain deadlines still apply).
+   */
+  readonly quoteExpiresAtMs?: number;
   /** Optional maker signature over the canonical form, where a wallet can produce one. */
   readonly signature?: string;
   /** Free-text, bounded, never interpreted. */
@@ -109,6 +116,12 @@ export function validateCrossLayerInvitation(value: unknown): CrossLayerInvitati
     l1RefundHeight: requireEpoch(v.l1RefundHeight, 'l1RefundHeight'),
     ...(v.fundedLeg === undefined ? {} : { fundedLeg: requireString(v.fundedLeg, 'fundedLeg', 128) }),
     ...(v.hashLockHex === undefined ? {} : { hashLockHex: requireString(v.hashLockHex, 'hashLockHex', 64) }),
+    ...(v.quoteExpiresAtMs === undefined ? {} : (() => {
+      if (typeof v.quoteExpiresAtMs !== 'number' || !Number.isInteger(v.quoteExpiresAtMs) || v.quoteExpiresAtMs <= 0) {
+        throw new CrossLayerInvitationError('quoteExpiresAtMs must be a positive integer (Unix milliseconds)');
+      }
+      return { quoteExpiresAtMs: v.quoteExpiresAtMs as number };
+    })()),
     ...(v.signature === undefined ? {} : { signature: requireString(v.signature, 'signature', 256) }),
     ...(v.memo === undefined ? {} : { memo: requireString(v.memo, 'memo', 280) }),
   };
@@ -193,6 +206,12 @@ export interface CrossLayerVerdict {
   readonly warnings: readonly string[];
   /** The terms to show and act on: ALWAYS the chain's, never the invitation's. */
   readonly chain: FundedLegState;
+  /**
+   * The maker-signed wall-clock quote expiry, if the invitation carried one. The UI should
+   * display a countdown and refuse FUND actions after this time (with a 30 s safety buffer).
+   * Undefined when the invitation had no quoteExpiresAtMs.
+   */
+  readonly quoteExpiresAtMs?: number;
 }
 
 /**
@@ -214,6 +233,8 @@ export function verifyCrossLayerInvitation(
     readonly l1TipHeight?: number;
     /** Swap ids this client has already acted on, so a duplicate fill is refused by identity. */
     readonly seenSwapIds?: readonly string[];
+    /** Current wall-clock time in Unix milliseconds (defaults to Date.now()). */
+    readonly nowMs?: number;
   },
 ): CrossLayerVerdict {
   const mismatches: string[] = [];
@@ -269,8 +290,34 @@ export function verifyCrossLayerInvitation(
     blockers.push(`This client has already acted on swap ${invitation.swapId}. Acting again could fund or claim twice.`);
   }
 
+  // Wall-clock quote expiry: 30 s safety buffer so a submission that arrives just after expiry
+  // is refused at verification time, not silently accepted.
+  const QUOTE_BUFFER_MS = 30_000;
+  if (invitation.quoteExpiresAtMs !== undefined) {
+    const now = ctx.nowMs ?? Date.now();
+    if (now + QUOTE_BUFFER_MS >= invitation.quoteExpiresAtMs) {
+      const secondsLeft = Math.max(0, Math.floor((invitation.quoteExpiresAtMs - now) / 1_000));
+      blockers.push(
+        `The maker's quoted price expired or is expiring (${secondsLeft}s remaining, 30s minimum required before the deadline). ` +
+        `Request a fresh invitation to trade at a confirmed price.`,
+      );
+    }
+  }
+
   if (invitation.signature === undefined) {
-    warnings.push('This invitation is unsigned, so it proves nothing about who wrote it. What protects you is the chain read, not the invitation.');
+    warnings.push(
+      'This invitation is unsigned, so it proves nothing about who wrote it. ' +
+      'What protects you is the chain read: the maker escrow is confirmed on-chain before you ' +
+      'fund; absence of a signature does not change what you can safely fund.',
+    );
+  } else {
+    // A signature is stored and displayed, but no browser wallet API exposes L2 key signing,
+    // so it cannot be cryptographically verified here. The chain read is the actual protection.
+    warnings.push(
+      'This invitation carries a maker signature, but it has not been cryptographically verified ' +
+      '— no current browser wallet API exposes L2 message signing. The chain read is what ' +
+      'protects you, not the signature.',
+    );
   }
   warnings.push('A cross-layer exchange is four transactions across two chains. Your escrow is recoverable only AFTER its deadline, never before.');
 
@@ -280,5 +327,6 @@ export function verifyCrossLayerInvitation(
     blockers,
     warnings,
     chain,
+    ...(invitation.quoteExpiresAtMs !== undefined ? { quoteExpiresAtMs: invitation.quoteExpiresAtMs } : {}),
   };
 }

@@ -140,6 +140,35 @@ jobs:
       - name: wallet-adapter typecheck + tests
         run: pnpm --filter @tari-ootle/wallet-adapter run typecheck && pnpm --filter @tari-ootle/wallet-adapter run test
 
+  l1-companion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: 'pnpm'
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The companion imports protocol-client's BUILT output.
+      - name: Build protocol-client
+        run: pnpm --filter @tari-ootle/protocol-client run build
+
+      - name: L1 companion tests (in-process gRPC wallet + base node)
+        working-directory: tools/l1-companion
+        run: npm ci --no-audit --no-fund && npm test
+
   web:
     runs-on: ubuntu-latest
     timeout-minutes: 40

@@ -179,34 +179,39 @@ test('csp: the meta tag and the response header name the SAME script origins', (
   assert.deepEqual(sourcesOf(builtMeta[1]), sourcesOf(built.CONTENT_SECURITY_POLICY));
 });
 
-test('the wallet connector is included unconditionally, as the official model requires', () => {
-  // The published integration model says to include it always: it is what makes
-  // the wallet reachable when the dApp is embedded in Tari Universe, and it
-  // stands aside when an extension already owns `window.tari` in a tab.
+test('the wallet connector is loaded only inside a trusted wallet frame, and from that frame', () => {
+  // SUPERSEDES "included unconditionally". The published integration model says to include the
+  // connector on every page, and this app did — with a hard
+  // `<script src="https://universe.tari.mw/tari-connector.js">`. That made a third-party host an
+  // unconditional runtime dependency of every page load, including the browser-extension
+  // placement where the connector does nothing, on a host whose operator has announced it is
+  // retiring after 2027-01-01.
   //
-  // Two things are therefore wrong and both are checked here:
-  //   - the script tag being ABSENT, which makes the embedded placement unable
-  //     to connect at all;
-  //   - the tag being CONDITIONAL (behind a wallet check, a user agent test, or
-  //     a runtime branch), which is the wallet-detection the documentation
-  //     forbids and would race the provider's own initialisation.
+  // The replacement is STRICTLY NARROWER, not weaker: `lib/walletTransport.ts` loads the
+  // connector only when the page is framed by an origin this deployment trusts, and from THAT
+  // origin, so a self-hosted wallet serves its own and `universe.tari.mw` leaves the dependency
+  // graph. Wallet DETECTION is still forbidden — the decision is made from the embedder's
+  // origin, which the browser reports, never from a user agent or a `window.tari` probe.
   const html = fs.readFileSync(path.join(appRoot, 'index.html'), 'utf8');
-  const tags = html.match(/<script\b[^>]*>/g) ?? [];
-  const connectors = tags.filter((tag) => tag.includes('universe.tari.mw/tari-connector.js'));
-
-  assert.equal(connectors.length, 1, 'the connector must be included exactly once');
-  const [connector] = connectors;
-  assert.match(connector, /src="https:\/\/universe\.tari\.mw\/tari-connector\.js"/, 'the connector origin must be exact, not interpolated');
-  assert.equal(/async|defer/.test(connector), false, 'the connector must not be deferred; it publishes the provider on script load');
-  assert.equal(/type="module"/.test(connector), false, 'the connector is a classic script');
-  // No `data-tari-*` / `id` gate or inline conditional wrapper.
-  assert.equal(/<script[^>]*\bif\b/i.test(connector), false, 'the connector tag must be unconditional');
-  assert.equal(tags.filter((tag) => /if\s*\(/.test(tag)).length, 0, 'no script tag may be wrapped in a wallet-detection conditional');
-
-  // The same must be true of the SHIPPED artifact, not only the source.
   const builtHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8');
-  const builtConnectors = (builtHtml.match(/<script\b[^>]*>/g) ?? []).filter((tag) => tag.includes('universe.tari.mw/tari-connector.js'));
-  assert.equal(builtConnectors.length, 1, 'the built page must include the connector exactly once');
+  for (const [where, page] of [['source', html], ['built', builtHtml]]) {
+    const withoutComments = page.replace(/<!--[\s\S]*?-->/g, '');
+    const external = [...withoutComments.matchAll(/<script\b[^>]*\ssrc="(https?:\/\/[^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(external, [], `${where}: no third-party script may be loaded at page load`);
+  }
+  // The loader exists, and its allowlist is reviewed configuration rather than a runtime input.
+  const transport = fs.readFileSync(path.join(srcRoot, 'lib', 'walletTransport.ts'), 'utf8');
+  assert.match(transport, /export function planWalletTransport/);
+  assert.match(transport, /export function parseWalletOrigin/);
+  // Comments explain the postMessage bridge; the CODE must never read an origin from one.
+  const transportCode = transport
+    .split('\n')
+    .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+    .join('\n');
+  assert.ok(
+    !/location\.search|URLSearchParams|addEventListener\(\s*['"]message['"]|\.data\.origin/.test(transportCode),
+    'a wallet origin must never come from a query parameter or a message',
+  );
 });
 
 test('csp: the meta policy in index.html carries the load-bearing directives', () => {
@@ -612,12 +617,18 @@ test('secrets: no secret-shaped value is written to storage or a URL', () => {
     ) {
       continue;
     }
-    if (relative === 'src/services/tariWindow.ts' || relative === 'src/services/tariDappTypes.ts') {
+    if (
+      relative === 'src/services/tariWindow.ts' ||
+      relative === 'src/services/tariDappTypes.ts' ||
+      relative === 'src/services/tariWindowL1Provider.ts'
+    ) {
       // The wallet-operation boundary validates the HTLC claim shape (it must name
       // the field to validate it) and constructs the claim operation. The type
-      // module names the field in the contract's own spelling. The property
-      // that matters is checked instead of the word: the preimage is a transient
-      // argument, never persisted, never put in a URL and never assigned a literal.
+      // module names the field in the contract's own spelling. The browser L1 provider
+      // reads the wallet's own preimage from tari_l1HtlcInit (a value the wallet
+      // generates, never us) and forwards a caller-supplied preimage to tari_l1HtlcClaim.
+      // The property that matters is checked instead of the word: the preimage is a
+      // transient argument, never persisted, never put in a URL and never assigned a literal.
       const lines = text.split('\n');
       for (const line of lines) {
         if (/localStorage|sessionStorage|setItem|history\.|location\.|encodeInvitation|invitationFromChain/.test(line)) {
@@ -803,19 +814,40 @@ test('cross-layer: on v0.49 the blocker is a missing recorded address, with the 
   assert.match(verdict.reason, /must publish it through walletd and record the address/);
 });
 
-test('cross-layer: availability turns on ONLY a recorded address, on a compatible generation', () => {
+test('cross-layer: a recorded address on a compatible generation is STILL refused without the consensus capability', () => {
   const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  // A recorded template on the right generation used to be the ONLY requirement. It no longer is:
+  // the network must also gate input locking by authority, which none does today.
+  assert.equal(v049.authorityGatedLocks, false, 'no shipped generation claims the capability');
   const recorded = { ...v049, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
-  assert.deepEqual(deployment.crossLayerAvailability(recorded), { available: true });
+  const verdict = deployment.crossLayerAvailability(recorded);
+  assert.equal(verdict.available, false);
+  assert.equal(verdict.kind, 'CONSENSUS_UNSAFE');
+  assert.match(verdict.reason, /consensus level/);
+  assert.match(verdict.reason, /abort or starve the L2 claim/);
+  // Trust of a specific address is a separate, still-working check (used elsewhere), independent of
+  // whether settlement is allowed.
   assert.equal(deployment.isTrustedCrossLayerTemplate(recorded, 'ab'.repeat(32)), true);
   assert.equal(deployment.isTrustedCrossLayerTemplate(recorded, 'template_' + 'ab'.repeat(32)), true, 'prefixed form compares equal');
   assert.equal(deployment.isTrustedCrossLayerTemplate(recorded, 'cd'.repeat(32)), false);
 
-  // Recording one on the pre-reset generation must STILL be refused: the network cannot run it.
+  // Recording one on the pre-reset generation must STILL be refused for the structural reason too.
   const pre = deployment.deploymentFor('esmeralda', 'PRE_V048_RESET');
   const misrecorded = { ...pre, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
   assert.equal(deployment.crossLayerAvailability(misrecorded).available, false);
   assert.equal(deployment.crossLayerAvailability(misrecorded).kind, 'INCOMPATIBLE_GENERATION');
+});
+
+test('cross-layer: availability turns on ONLY with the consensus capability AND a recorded address AND a compatible generation', () => {
+  const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  // Simulate a future generation that both runs the template and enforces authority-gated locking.
+  const capable = { ...v049, authorityGatedLocks: true, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
+  assert.deepEqual(deployment.crossLayerAvailability(capable), { available: true });
+
+  // The capability alone, with no recorded template, is still NOT_RECORDED — the gate does not
+  // paper over a missing address.
+  const capableNoTemplate = { ...v049, authorityGatedLocks: true };
+  assert.equal(deployment.crossLayerAvailability(capableNoTemplate).kind, 'NOT_RECORDED');
 });
 
 test('cross-layer: the escrow template is never mistaken for a pool template', () => {
@@ -826,4 +858,36 @@ test('cross-layer: the escrow template is never mistaken for a pool template', (
   assert.equal(deployment.poolKindOf(recorded, addr), undefined);
   assert.equal(deployment.isTrustedPoolTemplate(recorded, addr), false);
   assert.equal(deployment.isTrustedRevealedPoolTemplate(recorded, addr), false);
+});
+
+// ---------------------------------------------------------------------------
+// Submarine swaps: native XTM <-> TARI, gated on stealth input lock admission
+// ---------------------------------------------------------------------------
+
+test('submarine: no shipped deployment claims stealth input lock admission', () => {
+  for (const [network, generation] of [
+    ['esmeralda', 'PRE_V048_RESET'],
+    ['esmeralda', 'V049_RESET'],
+  ]) {
+    const d = deployment.deploymentFor(network, generation);
+    assert.equal(d.stealthInputLockAdmission, false, `${network}/${generation}`);
+    const verdict = deployment.submarineSwapAvailability(d, { experimentalSubmarineSwaps: true });
+    assert.equal(verdict.available, false);
+    assert.equal(verdict.kind, 'CONSENSUS_UNSAFE', 'enabling the flag cannot override consensus');
+  }
+});
+
+test('submarine: off by default even where consensus would allow it, and never on mainnet', () => {
+  const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  const capable = { ...v049, stealthInputLockAdmission: true };
+  assert.equal(deployment.submarineSwapAvailability(capable).kind, 'EXPERIMENTAL_DISABLED');
+  assert.deepEqual(deployment.submarineSwapAvailability(capable, { experimentalSubmarineSwaps: true }), { available: true });
+  const mainnet = { ...capable, network: 'mainnet' };
+  assert.equal(deployment.submarineSwapAvailability(mainnet, { experimentalSubmarineSwaps: true }).kind, 'MAINNET_REFUSED');
+});
+
+test('submarine: the CrossLayerHtlc gate is unchanged by the new capability', () => {
+  const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
+  const recorded = { ...v049, stealthInputLockAdmission: true, crossLayerHtlcTemplates: ['ab'.repeat(32)] };
+  assert.equal(deployment.crossLayerAvailability(recorded).kind, 'CONSENSUS_UNSAFE', 'a component escrow still needs authorityGatedLocks');
 });

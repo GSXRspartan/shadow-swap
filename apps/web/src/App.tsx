@@ -18,6 +18,7 @@ import { SupportPage } from './pages/SupportPage.js';
 import { ActivityPage } from './pages/ActivityPage.js';
 import { CrossLayerPage } from './pages/CrossLayerPage.js';
 import { CrossLayerMarketPage } from './pages/CrossLayerMarketPage.js';
+import { SettingsPage } from './pages/SettingsPage.js';
 import { Card, EmptyState } from './components/primitives.js';
 
 export default function App() {
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="/market" element={<CrossLayerMarketPage />} />
             <Route path="/activity" element={<ActivityPage />} />
             <Route path="/support" element={<SupportPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFound />} />
           </Routes>
         </AppShell>

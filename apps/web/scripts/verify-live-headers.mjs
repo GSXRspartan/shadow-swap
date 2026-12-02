@@ -50,7 +50,10 @@ if (!existsSync(compiled)) {
   process.exit(2);
 }
 const require = createRequire(import.meta.url);
-const { CONTENT_SECURITY_POLICY, SECURITY_HEADERS, DELIBERATELY_OMITTED_HEADERS } = require(compiled);
+const { CONTENT_SECURITY_POLICY, SECURITY_HEADERS, DELIBERATELY_OMITTED_HEADERS, WALLET_DAPP_ORIGINS } = require(compiled);
+// The wallet origins the deployment was BUILT to trust (VITE_WALLET_DAPP_ORIGINS plus the default),
+// read through the same module that wrote the headers. Run this with the same environment as the
+// build, so a self-hosted wallet is checked rather than assumed to be universe.tari.mw.
 
 const args = process.argv.slice(2).filter((a) => a !== '--json');
 const asJson = process.argv.includes('--json');
@@ -94,11 +97,11 @@ const csp = header(root.headers, 'content-security-policy');
 record(csp !== null, 'CSP is a real response header on /', 'absent — a meta CSP silently ignores frame-ancestors');
 if (csp !== null) {
   record(csp.includes('frame-ancestors'), 'CSP on / contains frame-ancestors', csp.slice(0, 200));
-  record(
-    csp.includes('frame-ancestors') && csp.includes("'self'") && csp.includes('https://universe.tari.mw'),
-    "frame-ancestors allows the wallet origin (https://universe.tari.mw)",
-    csp,
-  );
+  const frameAncestors = (csp.split(';').map((d) => d.trim()).find((d) => d.startsWith('frame-ancestors')) ?? '').split(/\s+/).slice(1);
+  for (const origin of WALLET_DAPP_ORIGINS) {
+    record(frameAncestors.includes(origin), `frame-ancestors allows the wallet origin (${origin})`, csp);
+  }
+  record(frameAncestors.every((s) => s === "'self'" || WALLET_DAPP_ORIGINS.includes(s)), 'frame-ancestors names no origin beyond the configured wallets', frameAncestors.join(' '));
   record(!/(^|[;\s])\*/.test(csp), 'CSP contains no wildcard source', csp);
   record(!csp.includes('unsafe-eval'), 'CSP does not permit unsafe-eval', csp);
   record(csp.includes('object-src \'none\''), "CSP contains object-src 'none'", csp);

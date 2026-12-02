@@ -1,0 +1,152 @@
+started node and wallets in $WORK/l1
+ootle validator + indexer up (hybrid oracle on the Minotari localnet)
+=== resume swap5 (adversary won the HTLC reservation race; XTM refund)
+00:32:18 [swap5] tick could not complete (fetch failed); retrying
+00:32:46 [swap5] xtmSeller: approved (auto-localnet) Refund your XTM
+00:32:46 [swap5] [h2469 e246] xtmSeller BROADCAST_L1_REFUND: L1 HTLC refunded: tx 13157356716127518569
+00:32:47 [swap5] summary {"direction":"XTM_TO_TARI","scenario":"complete","pair":{"xtmSeller":"A","tariSeller":"B"},"outcome":"settled","settled":true,"capability":{"xtmSeller":{"wallet":"A","version":"6.3.0-pre.6","ok":true,"reasons":[],"amountPromise":"attested-local-build"},"tariSeller":{"wallet":"B","version":"6.3.0-pre.6","ok":true,"reasons":[],"amountPromise":"attested-local-build"},"watcherIndexer":{"version":"0.57.0","ok":true,"reasons":[]}},"lock":{"xtmSellerBound":"21e372c844f238229c0478cdf65d14761359d3999f30b1f69138a62eb0689fd1","tariSellerBound":"21e372c844f238229c0478cdf65d14761359d3999f30b1f69138a62eb0689fd1","announcedOnBoard":"21e372c844f238229c0478cdf65d14761359d3999f30b1f69138a62eb0689fd1"},"l1":{"output":"863627d3b0d992143d4877d0c146b91b8f088da26a720276fc3c521c7907be17","state":"SPENT","spentBy":"REFUND","confirmations":3},"l2":{"escrow":"absent","validator":null,"indexerProof":null,"escrowEpoch":null},"l1Txs":{"fund":"8391671169085739152","claim":null,"refund":"13157356716127518569"},"l2Txs":{"fund":null,"claim":null,"refund":null,"fundRetries":0},"adversary":{"decoyClaim":null,"reusedHtlc":null,"tariSellerRefusedL1":["the HTLC verifies, but it already backs another of this wallet's swaps"],"announcedLockIgnored":null},"escrowFirstSeenEpoch":{"xtmSeller":null,"tariSeller":null},"balances":{"xtmSeller":{"available":"74221997397266","pendingIncoming":"210242000000","pendingOutgoing":"2000000","timelocked":"0"},"tariSeller":{"available":"184625807715","pendingIncoming":"0","pendingOutgoing":"0","timelocked":"0"}}}
+=== resume swap8 (escrow funded against the reused HTLC; TARI refund after E)
+00:32:47 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:32:50 [swap8] [h2472 e246] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 245 > max_epoch 177]
+00:32:57 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:00 [swap8] [h2480 e247] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 246 > max_epoch 177]
+00:33:02 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:04 [swap8] [h2488 e248] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 247 > max_epoch 177]
+00:33:06 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:08 [swap8] [h2496 e248] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 247 > max_epoch 177]
+00:33:21 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:23 [swap8] [h2504 e249] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 248 > max_epoch 177]
+00:33:30 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:33 [swap8] [h2512 e250] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 249 > max_epoch 177]
+00:33:40 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:42 [swap8] [h2520 e251] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 250 > max_epoch 177]
+00:33:44 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:47 [swap8] [h2528 e251] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 251 > max_epoch 177]
+00:33:49 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:33:51 [swap8] [h2536 e252] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 251 > max_epoch 177]
+00:33:58 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:00 [swap8] [h2544 e253] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 252 > max_epoch 177]
+00:34:08 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:10 [swap8] [h2552 e254] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 253 > max_epoch 177]
+00:34:17 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:20 [swap8] [h2560 e255] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 254 > max_epoch 177]
+00:34:27 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:29 [swap8] [h2568 e256] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 255 > max_epoch 177]
+00:34:36 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:39 [swap8] [h2576 e257] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 256 > max_epoch 177]
+00:34:41 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:44 [swap8] [h2584 e257] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 257 > max_epoch 177]
+00:34:46 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:48 [swap8] [h2592 e258] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 257 > max_epoch 177]
+00:34:55 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:34:57 [swap8] [h2600 e259] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 258 > max_epoch 177]
+00:35:05 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:35:07 [swap8] [h2608 e260] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 259 > max_epoch 177]
+00:35:09 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:35:11 [swap8] [h2616 e260] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 260 > max_epoch 177]
+00:35:13 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:35:16 [swap8] [h2624 e261] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 260 > max_epoch 177]
+00:35:33 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:35:35 [swap8] [h2632 e262] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 261 > max_epoch 177]
+00:35:38 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:35:40 [swap8] [h2640 e263] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 262 > max_epoch 177]
+00:35:57 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:00 [swap8] [h2648 e264] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 263 > max_epoch 177]
+00:36:07 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:09 [swap8] [h2656 e265] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 264 > max_epoch 177]
+00:36:11 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:14 [swap8] [h2664 e265] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 265 > max_epoch 177]
+00:36:16 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:18 [swap8] [h2672 e266] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 265 > max_epoch 177]
+00:36:25 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:28 [swap8] [h2680 e267] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 266 > max_epoch 177]
+00:36:30 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:32 [swap8] [h2688 e267] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 267 > max_epoch 177]
+00:36:44 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:47 [swap8] [h2696 e269] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 268 > max_epoch 177]
+00:36:49 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:51 [swap8] [h2704 e269] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 269 > max_epoch 177]
+00:36:53 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:36:56 [swap8] [h2712 e270] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 269 > max_epoch 177]
+00:37:13 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:37:15 [swap8] [h2720 e271] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 270 > max_epoch 177]
+00:37:23 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:37:25 [swap8] [h2728 e272] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 271 > max_epoch 177]
+00:37:27 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:37:30 [swap8] [h2736 e273] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 272 > max_epoch 177]
+00:37:32 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:37:34 [swap8] [h2744 e273] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 272 > max_epoch 177]
+00:37:51 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:37:54 [swap8] [h2752 e274] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 273 > max_epoch 177]
+00:37:56 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:37:58 [swap8] [h2760 e275] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 274 > max_epoch 177]
+00:38:01 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:38:03 [swap8] [h2768 e275] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 274 > max_epoch 177]
+00:38:25 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:38:28 [swap8] [h2776 e277] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 276 > max_epoch 177]
+00:38:30 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:38:32 [swap8] [h2784 e277] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 277 > max_epoch 177]
+00:38:34 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:38:37 [swap8] [h2792 e278] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 277 > max_epoch 177]
+00:38:49 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:38:52 [swap8] [h2800 e279] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 278 > max_epoch 177]
+00:39:04 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:06 [swap8] [h2808 e280] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 279 > max_epoch 177]
+00:39:08 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:10 [swap8] [h2816 e280] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 280 > max_epoch 177]
+00:39:12 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:15 [swap8] [h2824 e281] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 280 > max_epoch 177]
+00:39:32 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:34 [swap8] [h2832 e282] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 281 > max_epoch 177]
+00:39:36 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:39 [swap8] [h2840 e283] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 282 > max_epoch 177]
+00:39:41 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:43 [swap8] [h2848 e283] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 282 > max_epoch 177]
+00:39:55 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:39:58 [swap8] [h2856 e284] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 283 > max_epoch 177]
+00:40:05 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:07 [swap8] [h2864 e285] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 284 > max_epoch 177]
+00:40:14 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:17 [swap8] [h2872 e286] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 285 > max_epoch 177]
+00:40:24 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:26 [swap8] [h2880 e287] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 286 > max_epoch 177]
+00:40:33 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:36 [swap8] [h2888 e288] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 287 > max_epoch 177]
+00:40:38 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:40 [swap8] [h2896 e288] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 288 > max_epoch 177]
+00:40:42 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:44 [swap8] [h2904 e289] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 288 > max_epoch 177]
+00:40:52 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:54 [swap8] [h2912 e290] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 289 > max_epoch 177]
+00:40:56 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:40:58 [swap8] [h2920 e291] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 290 > max_epoch 177]
+00:41:11 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:41:13 [swap8] [h2928 e292] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 291 > max_epoch 177]
+00:41:15 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:41:17 [swap8] [h2936 e292] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 292 > max_epoch 177]
+00:41:19 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:41:22 [swap8] [h2944 e293] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 292 > max_epoch 177]
+00:41:39 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:41:41 [swap8] [h2952 e294] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 293 > max_epoch 177]
+00:41:48 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:41:51 [swap8] [h2960 e295] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 294 > max_epoch 177]
+00:41:53 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:41:55 [swap8] [h2968 e296] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 295 > max_epoch 177]
+00:41:57 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:00 [swap8] [h2976 e296] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 295 > max_epoch 177]
+00:42:07 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:09 [swap8] [h2984 e297] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 296 > max_epoch 177]
+00:42:16 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:18 [swap8] [h2992 e298] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 297 > max_epoch 177]
+00:42:21 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:23 [swap8] [h3000 e299] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 298 > max_epoch 177]
+00:42:41 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:43 [swap8] [h3008 e300] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 299 > max_epoch 177]
+00:42:45 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:48 [swap8] [h3016 e300] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 300 > max_epoch 177]
+00:42:50 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:42:52 [swap8] [h3024 e301] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 300 > max_epoch 177]
+00:42:59 [swap8] tariSeller: approved (auto-localnet) Refund your TARI
+00:43:02 [swap8] [h3032 e302] tariSeller BROADCAST_L2_REFUND failed (the journal decides what happens next): FAILED: [upstream transaction validation: expired, current epoch 301 > max_epoch 177]
+Terminated
+EXIT 143

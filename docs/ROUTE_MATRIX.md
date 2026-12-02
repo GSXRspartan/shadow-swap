@@ -1,6 +1,7 @@
 # ROUTE SUPPORT MATRIX
 
 Source of truth: `crates/protocol_types/src/lib.rs` (`initial_route_matrix()`)
+Cross-chain (L1 XTM ⇄ L2 TARI) routes and their verified upstream status: see `CROSS_CHAIN_CAPABILITY_MATRIX.md`.
 UI must read from this source; never hardcode route status independently.
 
 | Route Pair | Asset Types | Status | Fee Tier | Blocker / Note |

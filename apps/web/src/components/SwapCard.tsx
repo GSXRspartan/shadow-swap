@@ -34,6 +34,7 @@ import { DEFAULT_SLIPPAGE_BPS, SLIPPAGE_PRESETS, validateSlippageInput } from '.
 import { asRawExecutionAmount, asResourceAddress } from '../lib/tradeBoundary.js';
 import { atomicSwapAvailability } from '../lib/capabilities.js';
 import { RoutePanel } from './RoutePanel.js';
+import { TransactionState, transactionVisual } from './TransactionState.js';
 import { Badge, DataRow, Field, Notice } from './primitives.js';
 
 type QuoteState =
@@ -371,6 +372,8 @@ export function SwapCard({ pool }: { pool: PoolDescriptor }) {
         </div>
       )}
 
+      {wallet.status !== 'CONNECTED' && <TransactionState {...transactionVisual('DISCONNECTED')} />}
+
       {!canReadAuthoritatively && (
         <Notice tone="warn" title="Connect a wallet to quote">
           An authoritative pool reread is required before any quote. No estimate is shown without one.
@@ -382,6 +385,8 @@ export function SwapCard({ pool }: { pool: PoolDescriptor }) {
           {safety.explanation}
         </Notice>
       )}
+
+      {submitting && <TransactionState {...transactionVisual('AWAITING_APPROVAL')} compact />}
 
       {executionMessage !== undefined && (
         <Notice tone={executionMessage.tone} title={executionMessage.title}>

@@ -1,0 +1,83 @@
+{
+ "schema": "shadow-swap/submarine-session-view/v1",
+ "writtenAt": "2026-12-01T23:11:55.272Z",
+ "network": "localnet",
+ "transcriptHash": "c31aa93bb3b054b4bd64d13ff15a76af23095fb5b25265d476cc3297394aa56a",
+ "view": {
+  "role": "xtmSeller",
+  "stage": "SETTLED",
+  "headline": "Swap complete: you claimed the TARI and the other party claimed the XTM.",
+  "steps": [
+   {
+    "id": "fund-l1",
+    "label": "Lock XTM (Minotari HTLC)",
+    "state": "done"
+   },
+   {
+    "id": "escrow",
+    "label": "Other party locks TARI (Ootle escrow), checked",
+    "state": "done"
+   },
+   {
+    "id": "claim-l2",
+    "label": "Claim TARI (reveals the secret)",
+    "state": "done"
+   },
+   {
+    "id": "settle",
+    "label": "Other party claims XTM",
+    "state": "done"
+   }
+  ],
+  "next": null,
+  "waitingFor": null,
+  "deadlines": [
+   {
+    "label": "The TARI claim (and the secret) must be on Ootle before epoch",
+    "l2Epoch": 83,
+    "l1Height": 833,
+    "blocksLeft": 676,
+    "etaSeconds": 3380
+   },
+   {
+    "label": "The TARI refund opens at epoch",
+    "l2Epoch": 83,
+    "l1Height": 843,
+    "blocksLeft": 686,
+    "etaSeconds": 3430
+   },
+   {
+    "label": "The XTM refund opens at height",
+    "l1Height": 870,
+    "blocksLeft": 713,
+    "etaSeconds": 3565
+   }
+  ],
+  "fees": [
+   {
+    "label": "XTM you send",
+    "value": "2 XTM"
+   },
+   {
+    "label": "TARI you receive / send",
+    "value": "10 TARI"
+   },
+   {
+    "label": "Minotari fee rate",
+    "value": "5 \u00b5T/gram (HTLC funding, claim and refund each pay it)"
+   },
+   {
+    "label": "Ootle claim / refund fee",
+    "value": "0.02 TARI"
+   }
+  ],
+  "refund": {
+   "status": "not-needed",
+   "explanation": "The swap completed."
+  },
+  "warnings": [
+   "The XTM amount of this swap becomes public on the Minotari chain: the HTLC proves it with a public minimum value promise, which is how the other party can check it.",
+   "Each step that moves funds asks for your approval. If you go offline, the swap waits; your refund never needs the other party."
+  ]
+ }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "template-publication"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Predicts exactly what tari_walletd publishes for a template WASM (same wasm-opt passes), runs the engine's publication admission on it, and derives the template binary hash and address."
+
+# Deliberately NOT a workspace member and not in CI: wasm-opt builds binaryen from C++.
+[workspace]
+
+[dependencies]
+# The exact optimizer tari_walletd v0.50.1 (rev 0b3f364d) runs in transactions.publish_template.
+wasm-opt = "=0.116.1"
+tari_engine = { git = "https://github.com/tari-project/tari-ootle.git", rev = "0b3f364dd0eaff9997b08d722948619981b62ce7" }
+tari_engine_types = { git = "https://github.com/tari-project/tari-ootle.git", rev = "0b3f364dd0eaff9997b08d722948619981b62ce7" }
+tari_template_lib = { git = "https://github.com/tari-project/tari-ootle.git", rev = "0b3f364dd0eaff9997b08d722948619981b62ce7" }
+sha2 = "0.10"
+tempfile = "3"

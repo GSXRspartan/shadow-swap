@@ -481,6 +481,23 @@ test('resume primitive: a pending request is returned, never thrown', async () =
   assert.deepEqual(outcome, { pendingRequestId: 'req-abc' });
 });
 
+test('resume primitive: an approval that arrives after the step stopped being safe is never submitted', async () => {
+  const calls = [];
+  const provider = providerWith(({ method }) => {
+    calls.push(method);
+    if (method === 'tari_getTransactionRequest') return { requestId: 'req-late', status: 'approved' };
+    throw new Error(`unexpected method ${method}`);
+  });
+  let asked = 0;
+  const outcome = await tari.resumeTransactionRequest(provider, 'req-late', { onRequestId() {}, onSubmitted() { throw new Error('must not submit'); }, mayBroadcast() { asked += 1; return false; } });
+  assert.deepEqual(outcome, { pendingRequestId: 'req-late' }, 'held as pending, not submitted');
+  assert.equal(asked, 1);
+  assert.deepEqual(calls, ['tari_getTransactionRequest'], 'tari_submitTransactionRequest was never called');
+  // The guard is consulted only between APPROVED and submit: a pending request is untouched.
+  const pending = await tari.resumeTransactionRequest(providerWith(() => ({ requestId: 'req-p', status: 'pending' })), 'req-p', { onRequestId() {}, onSubmitted() {}, mayBroadcast() { throw new Error('not consulted'); } });
+  assert.deepEqual(pending, { pendingRequestId: 'req-p' });
+});
+
 test('resume primitive: approved submits EXACTLY ONCE, by id, with no payload', async () => {
   const calls = [];
   const provider = providerWith(({ method, params }) => {

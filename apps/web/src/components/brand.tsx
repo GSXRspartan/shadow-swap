@@ -10,6 +10,7 @@
  * The visual language is INFRASTRUCTURE: flow, depth, depth-of-market, and
  * connectivity. Each mark below is a diagram of something the product does.
  */
+import { ProtocolMark } from './ProtocolMark.js';
 
 /**
  * The wordmark glyph: two liquidity curves converging on a single priced point.
@@ -65,7 +66,7 @@ export function FlowMark({ size = 28, tone = 'brand' }: { size?: number; tone?: 
 export function WordmarkLockup({ compact = false }: { compact?: boolean }) {
   return (
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 'var(--s-3)', minWidth: 0 }}>
-      <FlowMark size={compact ? 26 : 30} />
+      <ProtocolMark size={compact ? 30 : 40} />
       <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.1, minWidth: 0 }}>
         <span
           style={{

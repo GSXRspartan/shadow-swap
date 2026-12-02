@@ -39,6 +39,22 @@ const addressDomain = require('../build-test/lib/addressDomain.js');
  * ONLY keys that may appear; `version: null` and `inputs: null` mean the optional
  * member may be absent, or present as null.
  */
+/**
+ * Per-kind required/optional parameter shapes for tari_createTransactionRequest.
+ *
+ * The `instructions` kind uses the envelope-level `instructions` array; the HTLC
+ * and stealth-withdraw kinds have entirely different shapes with no `instructions`
+ * field. Using a flat required/optional map for all kinds was a conformance gap:
+ * the strict provider incorrectly flagged HTLC operations as missing `instructions`.
+ */
+const TX_REQUEST_KIND_SHAPES = {
+  instructions: { required: ['kind', 'instructions'], optional: ['maxFee', 'inputs', 'relatedComponents'] },
+  withdrawStealthAndExecute: { required: ['kind', 'resourceAddress', 'amount', 'workspaceVarName', 'followUpInstructions'], optional: ['relatedComponents', 'maxFee'] },
+  htlcFund: { required: ['kind', 'resourceAddress', 'amount', 'claimantWalletAddress', 'hashLockHex', 'refundEpoch'], optional: ['maxFee'] },
+  htlcClaim: { required: ['kind', 'resourceAddress', 'commitment', 'conditions', 'preimageHex'], optional: ['maxFee'] },
+  htlcRefund: { required: ['kind', 'resourceAddress', 'commitment', 'conditions', 'amount', 'outputMask'], optional: ['maxFee'] },
+};
+
 const CONTRACT_PARAMS = {
   tari_requestAccounts: null,
   tari_getAccounts: null,
@@ -50,10 +66,7 @@ const CONTRACT_PARAMS = {
   tari_getSubstate: { required: ['substateId'], optional: ['version'] },
   tari_getTransactionResult: { required: ['transactionId'], optional: [] },
   tari_signAndSubmitTransaction: { required: ['instructions'], optional: ['maxFee', 'inputs', 'dryRun'] },
-  tari_createTransactionRequest: {
-    required: ['kind', 'instructions'],
-    optional: ['maxFee', 'inputs', 'relatedComponents'],
-  },
+  tari_createTransactionRequest: 'KIND_DISPATCH',
   tari_getTransactionRequest: { required: ['requestId'], optional: [] },
   tari_submitTransactionRequest: { required: ['requestId'], optional: [] },
 };
@@ -84,6 +97,27 @@ function strictProvider(overrides = {}) {
       if (shape === null) {
         if (envelope.params !== undefined) {
           violations.push(`${envelope.method} was sent params ${JSON.stringify(envelope.params)} but the contract declares none`);
+        }
+      } else if (shape === 'KIND_DISPATCH') {
+        // tari_createTransactionRequest: dispatch on `kind` to get the per-kind shape.
+        const p = envelope.params;
+        if (p === undefined || typeof p !== 'object' || p === null || Array.isArray(p)) {
+          violations.push(`${envelope.method} requires a params object`);
+        } else {
+          const kind = p.kind;
+          const kindShape = TX_REQUEST_KIND_SHAPES[kind];
+          if (!kindShape) {
+            violations.push(`${envelope.method} kind "${kind}" is not a published operation kind`);
+          } else {
+            for (const key of Object.keys(p)) {
+              if (!kindShape.required.includes(key) && !kindShape.optional.includes(key)) {
+                violations.push(`${envelope.method}[${kind}] sent the undocumented parameter "${key}"`);
+              }
+            }
+            for (const key of kindShape.required) {
+              if (!(key in p)) violations.push(`${envelope.method}[${kind}] omitted the required parameter "${key}"`);
+            }
+          }
         }
       } else {
         if (envelope.params === undefined || typeof envelope.params !== 'object' || envelope.params === null || Array.isArray(envelope.params)) {
@@ -829,6 +863,42 @@ test('conformance: only "instructions", a well-formed "withdrawStealthAndExecute
   assert.equal(ok, 'req_1');
   const envelope = good.seen.find((call) => call.method === 'tari_createTransactionRequest');
   assert.equal(envelope.params.kind, 'htlcFund');
+  assert.deepEqual(good.violations, [], 'a well-formed htlcFund must produce zero strict-provider violations');
+});
+
+test('conformance: a well-formed htlcClaim reaches the wallet with no strict-provider violations', async () => {
+  const provider = strictProvider({
+    handler: (envelope) => (envelope.method === 'tari_createTransactionRequest' ? { requestId: 'req_claim' } : defaultReply(envelope.method)),
+  });
+  const ok = await tari.createTransactionRequest(provider, {
+    kind: 'htlcClaim',
+    resourceAddress: 'resource_' + 'a'.repeat(64),
+    commitment: 'c'.repeat(64),
+    conditions: [{ HashLock: { hash: 'd'.repeat(64) } }],
+    preimageHex: 'e'.repeat(64),
+  });
+  assert.equal(ok, 'req_claim');
+  const envelope = provider.seen.find((c) => c.method === 'tari_createTransactionRequest');
+  assert.equal(envelope.params.kind, 'htlcClaim');
+  assert.deepEqual(provider.violations, [], 'a well-formed htlcClaim must produce zero strict-provider violations');
+});
+
+test('conformance: a well-formed htlcRefund reaches the wallet with no strict-provider violations', async () => {
+  const provider = strictProvider({
+    handler: (envelope) => (envelope.method === 'tari_createTransactionRequest' ? { requestId: 'req_refund' } : defaultReply(envelope.method)),
+  });
+  const ok = await tari.createTransactionRequest(provider, {
+    kind: 'htlcRefund',
+    resourceAddress: 'resource_' + 'a'.repeat(64),
+    commitment: 'c'.repeat(64),
+    conditions: [{ HashLock: { hash: 'd'.repeat(64) } }],
+    amount: '5000000',
+    outputMask: 'some_output_mask',
+  });
+  assert.equal(ok, 'req_refund');
+  const envelope = provider.seen.find((c) => c.method === 'tari_createTransactionRequest');
+  assert.equal(envelope.params.kind, 'htlcRefund');
+  assert.deepEqual(provider.violations, [], 'a well-formed htlcRefund must produce zero strict-provider violations');
 });
 
 // ===========================================================================

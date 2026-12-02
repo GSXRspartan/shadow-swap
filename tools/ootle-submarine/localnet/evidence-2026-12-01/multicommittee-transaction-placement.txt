@@ -1,0 +1,5 @@
+transaction (prefix) | role | log lines in committee 1 (vn1) | committee 2 (vn8) | phases seen
+a2c0255d11be9189 | fund | 19 | 13 | allaccept foreign localaccept 
+640c15cf65ab6179 | sha-claim | 12 | 0 | localonly 
+900a8b35a39d2931 | refund | 16 | 15 | allaccept foreign localaccept multishard 
+d072a4749ee9946f | adaptor-claim | 19 | 12 | allaccept foreign localaccept 

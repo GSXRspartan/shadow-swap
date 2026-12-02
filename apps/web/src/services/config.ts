@@ -15,6 +15,7 @@
  *     hard error, not a silent fallback.
  */
 
+import { walletOriginsFrom } from '../lib/walletTransport.js';
 import {
   DEFAULT_NETWORK,
   FRONTEND_NETWORKS,
@@ -48,6 +49,15 @@ export interface AppConfig {
    * `OotleIndexerMarketplaceSource`. Set it only when a real service is deployed.
    */
   nftDiscoveryUrl?: string;
+  /**
+   * Wallet origins this deployment trusts to frame the app and serve its connector: the default
+   * plus `VITE_WALLET_DAPP_ORIGINS`, each validated as an exact https origin. Resolved here so
+   * the value reaches code that cannot read `import.meta` (the CommonJS test build), and so the
+   * same list drives the CSP, the connector loader and the provider check.
+   */
+  walletDappOrigins: string[];
+  /** Configured wallet origins that were refused, with the reason, for the dev banner. */
+  walletDappOriginsRejected: string[];
   /** Why a dev provider / fixture source is on, for the visible dev banner. */
   developmentReason?: string;
   /** Blocking problems that make the whole app unusable. */
@@ -183,7 +193,11 @@ export function resolveConfig(env: EnvBag): AppConfig {
     );
   }
 
+  const wallets = walletOriginsFrom(readString(env, 'VITE_WALLET_DAPP_ORIGINS'));
+
   return {
+    walletDappOrigins: [...wallets.origins],
+    walletDappOriginsRejected: [...wallets.rejected],
     network,
     indexerUrls,
     fixturesEnabled,

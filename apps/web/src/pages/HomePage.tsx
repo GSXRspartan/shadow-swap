@@ -25,9 +25,11 @@
  * mistakes a testnet for production loses real money, and no amount of visual
  * polish is worth that.
  *
- * ON THE ARTWORK: see `components/brand.tsx`. Every graphic on this page is
- * abstract geometry — market depth, a node graph, deterministic asset
- * fingerprints. There is no character, mascot, or figure anywhere.
+ * ON THE ARTWORK: the hero is Shadow, the supplied mascot illustration
+ * (`shadow-hero`, see `docs/BRAND_ARTWORK.md`). It sits BESIDE the copy, never
+ * behind it, so headline contrast never depends on the image. Every status chip
+ * in the entry-point grid comes from code that knows whether the route can run
+ * (`crossLayerAvailability`), not from marketing copy.
  */
 
 import { useEffect, useState } from 'react';
@@ -35,59 +37,14 @@ import { Link } from 'react-router-dom';
 import { useApp } from '../state/AppContext.js';
 import { FlowMark, WordmarkLockup } from '../components/brand.js';
 import { SculptureViewer } from '../components/SculptureViewer.js';
+import { activeDeployment, crossLayerAvailability } from '../services/protocolDeployment.js';
+
+const DOCS_URL = 'https://github.com/GSXRspartan/shadow-swap/tree/main/docs';
+
+type EntryStatus = { readonly label: string; readonly tone: 'ok' | 'warn' | 'neutral' };
 
 const FEE_BPS = '30';
 const ESMERALDA_NETWORK_BYTE = '38';
-
-/**
- * The three things this protocol actually does. Each panel states what the user
- * does, what it costs, and who holds the funds — in that order, because that is
- * the order a sceptical reader wants them in.
- */
-const FEATURES = [
-  {
-    tone: 'brand',
-    title: 'Swap eligible assets',
-    body:
-      'Trade any pair the pool has been given, at a price taken from the reserves themselves. The 30 bps fee goes to the people who supplied that liquidity — not to a developer, not to a treasury. Your wallet signs; this site never takes custody.',
-    href: '/pools',
-    cta: 'Explore pools',
-    icon: (
-      <>
-        <path d="M4 15c3.5 0 3.5-9 7-9s3.5 9 7 9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" fill="none" />
-        <circle cx="18" cy="15" r="2.4" fill="currentColor" />
-      </>
-    ),
-  },
-  {
-    tone: 'teal',
-    title: 'Provide liquidity',
-    body:
-      'Deposit both sides of a pair in its current ratio and you receive LP tokens. You earn the trading fee automatically, through the pool itself. Part of the LP supply is permanently locked, which raises the cost of the standard attack on an empty pool.',
-    href: '/pools',
-    cta: 'See pool details',
-    icon: (
-      <>
-        <path d="M12 3v18M5 8l7-5 7 5M5 16l7 5 7-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-      </>
-    ),
-  },
-  {
-    tone: 'violet',
-    title: 'Trade NFTs',
-    body:
-      'List an item at a price, make an offer for a specific one, or bid on a whole collection. Payment and item move through an escrow on-chain: either both settle or neither does, and an unsettled order refunds you.',
-    href: '/nfts',
-    cta: 'Open the market',
-    icon: (
-      <>
-        <rect x="3" y="6" width="18" height="14" rx="3" stroke="currentColor" strokeWidth="2" fill="none" />
-        <circle cx="9" cy="11" r="1.8" fill="currentColor" />
-        <path d="M5 18l5-5 3 3 3-3 3 3" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-      </>
-    ),
-  },
-] as const;
 
 export function HomePage() {
   const { wallet, connect, config } = useApp();
@@ -114,31 +71,23 @@ export function HomePage() {
     }
   };
 
+  const deployment = activeDeployment(config.network);
+  const crossLayer = deployment === undefined ? { available: false } : crossLayerAvailability(deployment);
+  const crossLayerStatus: EntryStatus = crossLayer.available ? { label: 'Experimental', tone: 'warn' } : { label: 'Not available yet', tone: 'neutral' };
+  const entries: ReadonlyArray<{ title: string; body: string; cta: string; href: string; status: EntryStatus; external?: boolean; action?: 'connect' }> = [
+    { title: 'Swap', body: 'Ootle assets through on-chain pools. One transaction: every hop settles or none does, with an on-chain minimum received.', cta: 'Open swap', href: '/swap', status: { label: 'Experimental', tone: 'warn' } },
+    { title: 'Cross-layer exchange', body: 'Ootle TARI ⇄ Minotari XTM through two hash-locked escrows, each refundable after its deadline. The L1 leg needs your local L1 wallet.', cta: 'Open market', href: '/market', status: crossLayerStatus },
+    { title: 'Liquidity pools', body: `Deposit both sides of a pair and earn the ${FEE_BPS} bps fee through the pool itself. No admin key, no developer fee.`, cta: 'Explore pools', href: '/pools', status: { label: 'Experimental', tone: 'warn' } },
+    { title: 'Wallet', body: wallet.status === 'CONNECTED' ? 'Connected. Every transaction still needs its own approval in your wallet.' : 'Connect a browser wallet such as Sapient. Connecting reads balances and signs nothing.', cta: wallet.status === 'CONNECTED' ? 'Connected' : 'Connect wallet', href: '#', action: 'connect', status: wallet.status === 'CONNECTED' ? { label: 'Connected', tone: 'ok' } : { label: 'Not connected', tone: 'neutral' } },
+    { title: 'Transaction history', body: 'Every operation you start is recorded locally with its durable id and reconciled against chain state, including ones whose outcome was uncertain.', cta: 'View activity', href: '/activity', status: { label: 'Local record', tone: 'neutral' } },
+    { title: 'Documentation', body: 'Route matrix, security model, wallet capability matrix and the cross-layer protocol — including what is not yet possible and why.', cta: 'Read the docs', href: DOCS_URL, external: true, status: { label: 'Open source', tone: 'neutral' } },
+  ];
+
   return (
     <div className="stack" style={{ gap: 0 }}>
       {/* ---------------------------------------------------------------- HERO */}
       <section className="ss-hero">
         <div className="ss-hero__grid" aria-hidden="true" />
-
-        {/*
-          The hero field.
-
-          Original abstract artwork: thin liquidity curves converging on one
-          priced node, over depth-of-market ladders and a node lattice. It is
-          decoration behind text that already states everything it depicts, so it
-          is `aria-hidden` and carries no meaning a screen reader would need.
-
-          It replaces the previous `NodeField` SVG backdrop rather than stacking
-          with it: two competing lattices read as visual noise, and the raster has
-          the depth the inline one could not.
-
-          A CSS background-image, not an `<img>`: the artwork is decorative, is
-          already `aria-hidden`, and an empty alt text node would add nothing.
-          `background-size: cover` + a left-to-right scrim keep the copy legible
-          at every viewport, and the scrim is what makes the headline's contrast
-          independent of whatever the image does on a given screen.
-        */}
-        <div className="ss-hero__art" aria-hidden="true" />
 
         <div className="ss-hero__inner">
           <div className="stack" style={{ gap: 'var(--s-5)', minWidth: 0 }}>
@@ -147,41 +96,41 @@ export function HomePage() {
                 aria-hidden="true"
                 style={{ width: 6, height: 6, borderRadius: '50%', background: 'currentColor', display: 'inline-block' }}
               />
-              {config.network === 'esmeralda' ? 'Esmeralda testnet' : config.network} · not mainnet
+              {config.network === 'esmeralda' ? 'Esmeralda testnet' : config.network} · experimental
             </span>
 
             <h1 className="ss-display">
-              Liquidity and NFT markets,
+              Trade on Tari,
               <br />
-              <em>on Tari</em>
+              <em>keep your own keys.</em>
             </h1>
 
             <p className="ss-lede">
-              Shadow Swap is an open-source, noncustodial liquidity and NFT trading protocol for compatible assets on Tari's Ootle
-              network. Trading and liquidity interactions use on-chain smart contracts and your own wallet — this site never holds your
-              funds and cannot move them.
+              Shadow Swap is an open-source, noncustodial exchange for Tari's Ootle network: swap assets through on-chain pools,
+              provide liquidity, trade NFTs, and exchange Ootle TARI with Minotari XTM through hash-locked escrows. Your own wallet
+              signs every transaction — this site never holds your funds and cannot move them.
             </p>
 
             <div className="ss-actions">
+              <Link className="ss-btn ss-btn--primary ss-btn--lg" to="/swap">
+                Swap
+              </Link>
               {wallet.status === 'CONNECTED' ? (
-                <Link className="ss-btn ss-btn--primary ss-btn--lg" to="/pools">
-                  Start trading
+                <Link className="ss-btn ss-btn--ghost ss-btn--lg" to="/activity">
+                  Your activity
                 </Link>
               ) : (
                 <button
                   type="button"
-                  className="ss-btn ss-btn--primary ss-btn--lg"
+                  className="ss-btn ss-btn--ghost ss-btn--lg"
                   onClick={() => void onConnect()}
                   disabled={connecting || wallet.status === 'UNAVAILABLE' || wallet.status === 'PROVIDER_UNAVAILABLE'}
                 >
                   {connecting ? 'Connecting…' : 'Connect wallet'}
                 </button>
               )}
-              <Link className="ss-btn ss-btn--ghost ss-btn--lg" to="/pools">
-                Explore pools
-              </Link>
-              <Link className="ss-btn ss-btn--ghost ss-btn--lg" to="/nfts">
-                NFT market
+              <Link className="ss-btn ss-btn--ghost ss-btn--lg" to="/market">
+                XTM ⇄ TARI
               </Link>
             </div>
 
@@ -193,33 +142,57 @@ export function HomePage() {
             )}
           </div>
 
-          {/* Compact, optional product artwork — never presented as market data. */}
-          <div className="stack" style={{ gap: 'var(--s-4)', minWidth: 0 }}>
-            <div className="ss-card ss-hero-sculpture" style={{ padding: 'var(--s-4)' }}>
-              <div className="spread" style={{ marginBottom: 'var(--s-4)', alignItems: 'center' }}>
-                <span className="label">Cross-layer routes</span>
-                <Link className="ss-chip ss-chip--teal" to="/market">Open market →</Link>
-              </div>
-              <SculptureViewer />
-              <p className="hint" style={{ marginTop: 'var(--s-3)' }}>
-                Interactive artwork only. Live pricing, reserves and execution details appear in the relevant market and pool views.
-              </p>
-            </div>
+          <figure className="ss-hero-mascot">
+            <img
+              src="/brand/shadow-hero-640.webp"
+              srcSet="/brand/shadow-hero-640.webp 640w, /brand/shadow-hero-960.webp 960w"
+              sizes="(max-width: 999px) 72vw, 460px"
+              width={460}
+              height={460}
+              alt="Shadow, the Shadow Swap mascot: a Siamese cat in a black hoodie with neon-purple trim and a swap-arrow paw emblem."
+              fetchPriority="high"
+              decoding="async"
+            />
+          </figure>
+        </div>
+      </section>
 
-            <div className="ss-card" style={{ padding: 'var(--s-4)' }}>
-              <div className="ss-metrics-2">
-                <div className="ss-metric">
-                  <span className="ss-metric__label">Swap fee</span>
-                  <span className="ss-metric__value">{FEE_BPS} bps</span>
-                  <span className="ss-metric__sub">goes to liquidity providers</span>
-                </div>
-                <div className="ss-metric">
-                  <span className="ss-metric__label">Network</span>
-                  <span className="ss-metric__value">Esmeralda</span>
-                  <span className="ss-metric__sub">byte {ESMERALDA_NETWORK_BYTE}</span>
-                </div>
-              </div>
-            </div>
+      {/* ------------------------------------------------------ ENTRY POINTS */}
+      <section style={{ padding: '0 var(--s-4) var(--s-10)' }}>
+        <div className="stack" style={{ maxWidth: 1180, margin: '0 auto', gap: 'var(--s-5)' }}>
+          <div className="stack" style={{ gap: 'var(--s-2)', maxWidth: '62ch' }}>
+            <h2 style={{ fontSize: 'var(--text-3xl)', letterSpacing: '-0.03em' }}>Where to start</h2>
+            <p className="hint">Each card says whether that route can actually run on this network right now. Nothing is shown as live because a button exists.</p>
+          </div>
+          <div className="ss-entry-grid">
+            {entries.map((entry) => {
+              const body = (
+                <>
+                  <span className="spread" style={{ alignItems: 'center', gap: 'var(--s-2)' }}>
+                    <span className="ss-entry__title">{entry.title}</span>
+                    <span className={`ss-chip ss-chip--${entry.status.tone}`}>{entry.status.label}</span>
+                  </span>
+                  <span className="ss-entry__body">{entry.body}</span>
+                  <span className="ss-entry__cta">{entry.cta} →</span>
+                </>
+              );
+              if (entry.action === 'connect') {
+                return (
+                  <button key={entry.title} type="button" className="ss-entry" onClick={() => void onConnect()} disabled={wallet.status === 'CONNECTED' || connecting}>
+                    {body}
+                  </button>
+                );
+              }
+              return entry.external ? (
+                <a key={entry.title} className="ss-entry" href={entry.href} target="_blank" rel="noopener noreferrer">
+                  {body}
+                </a>
+              ) : (
+                <Link key={entry.title} className="ss-entry" to={entry.href}>
+                  {body}
+                </Link>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -262,44 +235,6 @@ export function HomePage() {
         </div>
       </section>
 
-      {/* ----------------------------------------------------------- FEATURES */}
-      <section className="ss-home-sculpture-section" style={{ padding: '0 var(--s-4) var(--s-12)' }}>
-        <div className="stack" style={{ maxWidth: 1180, margin: '0 auto', gap: 'var(--s-6)' }}>
-          <div className="stack" style={{ gap: 'var(--s-2)', maxWidth: '62ch' }}>
-            <h2 style={{ fontSize: 'var(--text-3xl)', letterSpacing: '-0.03em' }}>Three things you can do</h2>
-            <p className="hint">
-              All three are real, live, and settle through contracts you can read on-chain. None of them requires trusting this
-              website.
-            </p>
-          </div>
-
-          <div className="ss-features">
-            {FEATURES.map((feature) => (
-              <article key={feature.title} className="ss-feature">
-                <div
-                  className="ss-feature__icon"
-                  style={{
-                    color: `var(--${feature.tone})`,
-                    borderColor: `var(--${feature.tone}-line)`,
-                    background: `var(--${feature.tone}-wash)`,
-                  }}
-                  aria-hidden="true"
-                >
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                    {feature.icon}
-                  </svg>
-                </div>
-                <h3 className="ss-feature__title">{feature.title}</h3>
-                <p className="ss-feature__body">{feature.body}</p>
-                <Link className="ss-btn ss-btn--sm ss-btn--ghost" to={feature.href} style={{ alignSelf: 'flex-start' }}>
-                  {feature.cta} →
-                </Link>
-              </article>
-            ))}
-          </div>
-        </div>
-      </section>
-
       {/* ------------------------------------------- CROSS-CHAIN ARTWORK */}
       <section style={{ padding: '0 var(--s-4) var(--s-12)' }}>
         <div className="stack" style={{ maxWidth: 1180, margin: '0 auto', gap: 'var(--s-5)' }}>
@@ -311,7 +246,7 @@ export function HomePage() {
                             claim and refund paths are tested end-to-end (see the cross-layer pages).
             </p>
           </div>
-          <div style={{ borderRadius: 'var(--r-xl)', border: '1px solid var(--line-1)', padding: 'var(--s-5)', background: 'var(--surface-2)' }}>
+          <div className="ss-sculpture-band">
             <SculptureViewer />
           </div>
         </div>

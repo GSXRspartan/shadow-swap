@@ -17,6 +17,7 @@
       "lightweight-charts": ["../test/stubs/lightweight-charts.ts"],
       "@tari-ootle/protocol-client": ["../../packages/protocol-client/dist/index.d.ts"],
       "@tari-ootle/protocol-client/crosschain": ["../../packages/protocol-client/dist/crosschain/index.d.ts"],
+      "@tari-ootle/protocol-client/submarine": ["../../packages/protocol-client/dist/submarine/index.d.ts"],
       "@tari-ootle/wallet-adapter": ["../../packages/wallet-adapter/dist/index.d.ts"]
     }
   },
@@ -41,9 +42,12 @@
     "src/components/AppShell.tsx",
     "src/components/MakerInventoryPanel.tsx",
     "src/pages/CrossLayerMarketPage.tsx",
+    "src/components/SubmarineSwapPanel.tsx",
     "src/components/SupportDevelopmentPanel.tsx",
     "src/pages/SupportPage.tsx",
-    "src/components/ProtocolMark.tsx"
+    "src/components/ProtocolMark.tsx",
+    "src/components/TransactionState.tsx",
+    "src/lib/walletTransport.ts"
   ],
   "exclude": ["src/services/envSource.ts"]
 }

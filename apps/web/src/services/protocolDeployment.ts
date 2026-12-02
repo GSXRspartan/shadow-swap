@@ -71,6 +71,31 @@ export interface ProtocolDeployment {
    * permanently rather than merely "not yet recorded" — see `crossLayerAvailability`.
    */
   readonly crossLayerHtlcTemplates: readonly string[];
+  /**
+   * Whether the network's CONSENSUS provides authority-gated input locking — i.e. refuses a
+   * transaction that declares a lock on a substate its sealing party is not entitled to spend or
+   * write, BEFORE the lock is taken.
+   *
+   * `false` on every generation today, and this is load-bearing, not a placeholder. Without it, a
+   * counterparty that knows the escrow's address — which Shadow Swap's own invitation hands it — can
+   * deterministically abort or starve an honest L2 claim with cheap, fully authorised transactions,
+   * so a cross-layer swap has no enforceable two-asset-loss guarantee. This is measured on
+   * tari-ootle v0.50.1 and v0.57.0 (see docs/CROSS_LAYER_ATOMICITY_DECISION.md §2). `crossLayerAvailability`
+   * refuses settlement while this is `false`, so merely recording a template address cannot enable a
+   * trade the consensus layer cannot make safe. Flip to `true` ONLY for a generation whose consensus
+   * enforces the property; a recorded capability that the network does not actually provide would be
+   * exactly the manufactured guarantee this gate exists to prevent.
+   */
+  readonly authorityGatedLocks: boolean;
+  /**
+   * Whether the network's consensus enforces STEALTH INPUT LOCK ADMISSION: a shard group refuses, before taking any
+   * lock, a transaction that declares a stealth TARI output it cannot spend (a top-level spend revealing an admissible
+   * leaf, or the output's spend key's signature). This is the narrower property the submarine swap needs — its escrow
+   * is a stealth TARI output, not a component — and it is what upstream's `ConsensusConstants::stealth_input_lock_admission`
+   * turns on. Prototyped and measured in upstream's multi-validator harness (private), NOT deployed on any network, so
+   * `false` everywhere: `submarineSwapAvailability` refuses with CONSENSUS_UNSAFE while it is.
+   */
+  readonly stealthInputLockAdmission: boolean;
   /** One line for the UI and the docs. */
   readonly status: string;
 }
@@ -93,6 +118,8 @@ const ESMERALDA_PRE_V048: ProtocolDeployment = {
   // valid on this network. `crossLayerAvailability` reports that as INCOMPATIBLE_GENERATION
   // rather than as a missing address, so nobody is told to publish it here.
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
+  stealthInputLockAdmission: false,
   status: 'Pool v2 and the three marketplace templates were published and live-verified on this generation (2026-10-13 to 2026-10-16).',
 };
 
@@ -106,6 +133,8 @@ const ESMERALDA_V048: ProtocolDeployment = {
   offerTemplates: [],
   revealedPoolTemplates: [],
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
+  stealthInputLockAdmission: false,
   status:
     'Shadow Swap templates have not been published on the v0.48 reset network. The v0.48 builds exist and are tested, but publishing them is an operator decision outside this release candidate.',
 };
@@ -120,6 +149,8 @@ const ESMERALDA_V049: ProtocolDeployment = {
   offerTemplates: [],
   revealedPoolTemplates: ['a18e162b3e2600cb8a4ec4fcb5fe2d724ebb8766bacec6cc5ce9d82a8ef2cc34'],
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
+  stealthInputLockAdmission: false,
   status:
     'The V2 public Pool template and the RevealedAssetPool template are receipt-verified on Esmeralda v0.50.1 (fee 1535828 µT, 2026-11-07). No marketplace, offer, or cross-layer template is recorded for this generation.',
 };
@@ -147,6 +178,8 @@ const MAINNET: ProtocolDeployment = {
   // (0.55.0, verified 2026-11-20), but this build refuses mainnet execution and has no Shadow
   // Swap template published there — so the feature stays unavailable on mainnet.
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
+  stealthInputLockAdmission: false,
   status:
     'No Shadow Swap template is published on mainnet, and this build refuses mainnet execution (MAINNET_EXECUTION_AUTHORIZED = false; mainnet itself is live upstream at 0.55.0, verified 2026-11-20). Every feature reports unavailable here, which is the truthful state rather than a placeholder.',
 };
@@ -160,6 +193,8 @@ const LOCALNET: ProtocolDeployment = {
   offerTemplates: [],
   revealedPoolTemplates: [],
   crossLayerHtlcTemplates: [],
+  authorityGatedLocks: false,
+  stealthInputLockAdmission: false,
   status: 'Localnet has no recorded deployment. Record a locally published template address here to use it.',
 };
 
@@ -232,7 +267,7 @@ export function isTrustedCrossLayerTemplate(deployment: ProtocolDeployment, temp
  */
 export function crossLayerAvailability(
   deployment: ProtocolDeployment,
-): { readonly available: true } | { readonly available: false; readonly reason: string; readonly kind: 'INCOMPATIBLE_GENERATION' | 'NOT_RECORDED' } {
+): { readonly available: true } | { readonly available: false; readonly reason: string; readonly kind: 'CONSENSUS_UNSAFE' | 'INCOMPATIBLE_GENERATION' | 'NOT_RECORDED' } {
   if (deployment.generation !== 'V049_RESET') {
     return {
       available: false,
@@ -247,6 +282,66 @@ export function crossLayerAvailability(
       kind: 'NOT_RECORDED',
       reason:
         'No CrossLayerHtlc template is recorded for this network generation, so there is no escrow to fund. An operator must publish it through walletd and record the address before any cross-layer trade can be built.',
+    };
+  }
+  // Consensus gate — the LAST check, so it only fires for a recorded template on a compatible
+  // generation (the case that would otherwise be available). Without authority-gated input locking,
+  // an honest L2 claim can be deterministically aborted or starved by a counterparty that knows the
+  // escrow address — which the invitation shares — so there is no enforceable guarantee that an
+  // adversary cannot end with both assets. No network provides this today, so recording a template
+  // address cannot by itself enable a trade the consensus layer cannot settle safely.
+  if (!deployment.authorityGatedLocks) {
+    return {
+      available: false,
+      kind: 'CONSENSUS_UNSAFE',
+      reason:
+        'Live cross-layer trading is disabled at the consensus level: this network does not gate input locking by authority, so a counterparty that knows the escrow address (shared in the invitation) can deterministically abort or starve the L2 claim and keep both assets. This is a consensus-level property, not a missing template — measured on tari-ootle v0.50.1 and v0.57.0. See docs/CROSS_LAYER_ATOMICITY_DECISION.md.',
+    };
+  }
+  return { available: true };
+}
+
+/** Experimental, operator-level switch for submarine swaps. Off unless explicitly enabled; never on mainnet here. */
+export interface SubmarineSwapFlags {
+  readonly experimentalSubmarineSwaps: boolean;
+}
+
+export const SUBMARINE_SWAPS_DISABLED: SubmarineSwapFlags = { experimentalSubmarineSwaps: false };
+
+/**
+ * Whether a native submarine swap (XTM <-> TARI, no custodian, no wrapped asset) can be offered on this deployment.
+ *
+ * Unlike the CrossLayerHtlc market, the submarine escrow is a stealth TARI output, so no template address is needed.
+ * What it needs is consensus: without stealth input lock admission a counterparty can hold the escrow locked against
+ * the honest claim and keep both assets (measured; see docs/SUBMARINE_SWAP_PROTOCOL.md). Checked in order:
+ *   1. the network must be a testnet — mainnet is refused here outright, whatever the flags;
+ *   2. the network's consensus must provide stealth input lock admission (CONSENSUS_UNSAFE otherwise);
+ *   3. the operator must have enabled the experimental flag.
+ */
+export function submarineSwapAvailability(
+  deployment: ProtocolDeployment,
+  flags: SubmarineSwapFlags = SUBMARINE_SWAPS_DISABLED,
+): { readonly available: true } | { readonly available: false; readonly reason: string; readonly kind: 'MAINNET_REFUSED' | 'CONSENSUS_UNSAFE' | 'EXPERIMENTAL_DISABLED' } {
+  if (deployment.network === 'mainnet') {
+    return {
+      available: false,
+      kind: 'MAINNET_REFUSED',
+      reason: 'Submarine swaps are an experimental testnet capability and are never offered on mainnet by this build.',
+    };
+  }
+  if (!deployment.stealthInputLockAdmission) {
+    return {
+      available: false,
+      kind: 'CONSENSUS_UNSAFE',
+      reason:
+        'This network does not enforce stealth input lock admission, so a counterparty that knows the escrow output could hold it locked against your claim until the refund opens and keep both assets. The protocol is implemented; the consensus change it depends on is not deployed here.',
+    };
+  }
+  if (!flags.experimentalSubmarineSwaps) {
+    return {
+      available: false,
+      kind: 'EXPERIMENTAL_DISABLED',
+      reason: 'Submarine swaps are implemented behind an experimental flag that is off by default.',
     };
   }
   return { available: true };

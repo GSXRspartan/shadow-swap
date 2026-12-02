@@ -205,9 +205,9 @@ export function P2POfferPanel(props: { offeredResource?: string; requestedResour
     <Card>
       <CardHeader title="P2P offers" />
       <p className="muted">Escrow an asset at your own price, or accept someone's offer. Invitations are shared directly between people; this app never matches or stores orders.</p>
-      <div className="button-row" role="tablist" aria-label="P2P offer actions">
+      <div className="row" role="tablist" aria-label="P2P offer actions" style={{ gap: 'var(--s-2)', flexWrap: 'wrap', marginBottom: 'var(--s-3)' }}>
         {(['create', 'import', 'mine'] as const).map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} className={`button${tab === t ? ' button-primary' : ''}`} onClick={() => setTab(t)}>
+          <button key={t} type="button" role="tab" aria-selected={tab === t} className={`btn btn--sm${tab === t ? '' : ' btn--ghost'}`} onClick={() => setTab(t)}>
             {t === 'create' ? 'Create offer' : t === 'import' ? 'Import invitation' : 'My offers'}
           </button>
         ))}
@@ -433,7 +433,7 @@ function CreateForm(props: { template: string; busy: boolean; describe: (a: Offe
         <label className="field">
           <span className="field-label">Hash lock preimage (optional)</span>
           <input className="input mono" value={preimage} onChange={(e) => setPreimage(e.target.value.trim().toLowerCase())} aria-label="Hash lock preimage" placeholder="hex secret" />
-          <button type="button" className="button" onClick={() => setPreimage(randomHex(32))}>Generate</button>
+          <button type="button" className="btn btn--sm" onClick={() => setPreimage(randomHex(32))}>Generate</button>
         </label>
         <label className="field"><span className="field-label">Expires after (epochs, 0 = never)</span><input className="input" inputMode="numeric" value={expiryEpochs} onChange={(e) => setExpiryEpochs(e.target.value.replace(/[^0-9]/g, ''))} aria-label="Expiry in epochs" /></label>
       </div>
@@ -447,7 +447,7 @@ function CreateForm(props: { template: string; busy: boolean; describe: (a: Offe
           <DataRow label="Taker" value={preview.terms.designatedTaker ?? 'anyone'} />
           <DataRow label="Expiry" value={preview.terms.expiresAtEpoch === '0' ? 'never' : `epoch ${preview.terms.expiresAtEpoch}`} />
           <p className="muted">One transaction escrows your asset. You can cancel any time before it is filled; after a fill, you claim the proceeds.</p>
-          <button type="button" className="button button-primary" disabled={props.busy || wallet.status !== 'CONNECTED'} onClick={() => {
+          <button type="button" className="btn btn--primary" disabled={props.busy || wallet.status !== 'CONNECTED'} onClick={() => {
             setError(undefined);
             try {
               props.onSubmit(build());
@@ -509,9 +509,9 @@ function ImportForm(props: {
         <span className="field-label">Invitation</span>
         <textarea className="input mono" rows={3} value={text} onChange={(e) => setText(e.target.value)} aria-label="Invitation code" placeholder="shadowswap-offer:v1:…" />
       </label>
-      <div className="button-row">
-        <button type="button" className="button" disabled={text.trim() === ''} onClick={() => void verify()}>Verify on-chain</button>
-        <label className="button">
+      <div className="row" style={{ gap: 'var(--s-2)', flexWrap: 'wrap' }}>
+        <button type="button" className="btn" disabled={text.trim() === ''} onClick={() => void verify()}>Verify on-chain</button>
+        <label className="btn">
           Open a file
           <input
             type="file"
@@ -560,7 +560,7 @@ function ImportForm(props: {
           {verdict.fillable && (
             <>
               {verdict.requiresPreimage && <label className="field"><span className="field-label">Preimage (from the maker)</span><input className="input mono" value={preimage} onChange={(e) => setPreimage(e.target.value.trim().toLowerCase())} aria-label="Fill preimage" /></label>}
-              <button type="button" className="button button-primary" disabled={props.busy || insufficient || (verdict.requiresPreimage && !/^(?:[0-9a-f]{2})+$/.test(preimage))} onClick={() => props.onFill(verdict, verdict.requiresPreimage ? preimage : null)}>
+              <button type="button" className="btn btn--primary" disabled={props.busy || insufficient || (verdict.requiresPreimage && !/^(?:[0-9a-f]{2})+$/.test(preimage))} onClick={() => props.onFill(verdict, verdict.requiresPreimage ? preimage : null)}>
                 {props.busy ? 'Waiting for wallet…' : 'Review and fill'}
               </button>
             </>
@@ -633,11 +633,11 @@ function MyOffers(props: { template: string; generation: string; network: string
                 <label className="field">
                   <span className="field-label">Invitation (share it with your counterparty)</span>
                   <textarea className="input mono" readOnly rows={3} value={code} aria-label="Offer invitation" />
-                  <div className="button-row">
-                    <button type="button" className="button" onClick={() => void navigator.clipboard?.writeText(code)}>Copy</button>
+                  <div className="row" style={{ gap: 'var(--s-2)', flexWrap: 'wrap' }}>
+                    <button type="button" className="btn btn--sm" onClick={() => void navigator.clipboard?.writeText(code)}>Copy</button>
                     <button
                       type="button"
-                      className="button"
+                      className="btn btn--sm"
                       onClick={() => {
                         // A plain text file, so an invitation can be sent the same way as any
                         // other message. It carries no secret (never the hash-lock preimage).
@@ -654,13 +654,13 @@ function MyOffers(props: { template: string; generation: string; network: string
                   </div>
                 </label>
               )}
-              {state.status === 'FILLED' && !state.proceeds.empty && <button type="button" className="button button-primary" disabled={props.busy} onClick={() => props.onAct(state, 'claim')}>Claim proceeds</button>}
-              {state.status === 'OPEN' && <button type="button" className="button" disabled={props.busy} onClick={() => props.onAct(state, 'cancel')}>Cancel and refund</button>}
+              {state.status === 'FILLED' && !state.proceeds.empty && <button type="button" className="btn btn--primary btn--sm" disabled={props.busy} onClick={() => props.onAct(state, 'claim')}>Claim proceeds</button>}
+              {state.status === 'OPEN' && <button type="button" className="btn btn--sm" disabled={props.busy} onClick={() => props.onAct(state, 'cancel')}>Cancel and refund</button>}
             </>
           )}
         </li>
       ))}
-      <li><button type="button" className="button" onClick={() => void refresh()}>Refresh from chain</button></li>
+      <li><button type="button" className="btn btn--sm" onClick={() => void refresh()}>Refresh from chain</button></li>
     </ul>
   );
 }

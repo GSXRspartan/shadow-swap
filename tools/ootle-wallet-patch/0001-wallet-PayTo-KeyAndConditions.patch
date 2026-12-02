@@ -1,0 +1,130 @@
+From 0740b0585263a1cfd795573eac3b05b9232ad0a2 Mon Sep 17 00:00:00 2001
+From: "Shadow Swap (set author before submitting)" <noreply@localhost>
+Date: Tue, 1 Dec 2026 22:49:42 +0000
+Subject: [PATCH] wallet: let an output commit both a key path and a condition
+ tree (PayTo::KeyAndConditions)
+
+The engine accepts a KeyAndScript output authorization (a key path and a condition-tree root), but the wallet can only
+produce Key or Script: pay_to_output_authorization maps every condition tree to a script-only output. Adds
+PayTo::KeyAndConditions { spend_key, conditions }, which commits both, and ootle-rs
+Output::with_key_and_spend_conditions. Existing PayTo variants are unchanged.
+
+With a spend_key nobody can sign for (a point with no known discrete log), the output is spendable only through its
+leaves, which is what a two-party escrow (hash-lock claim / time-locked refund) needs.
+
+Test: key_and_conditions_commits_both_paths.
+---
+ crates/wallet/crypto/src/pay_to.rs         | 10 +++++++-
+ crates/wallet/crypto/src/stealth.rs        | 27 ++++++++++++++++++++++
+ crates/wallet/ootle-rs/src/stealth/spec.rs |  8 ++++++-
+ 3 files changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/crates/wallet/crypto/src/pay_to.rs b/crates/wallet/crypto/src/pay_to.rs
+index f632be435..6b94009c8 100644
+--- a/crates/wallet/crypto/src/pay_to.rs
++++ b/crates/wallet/crypto/src/pay_to.rs
+@@ -5,6 +5,7 @@ use std::borrow::Cow;
+ 
+ use tari_template_lib_types::{
+     AccessRule,
++    crypto::RistrettoPublicKeyBytes,
+     stealth::{SpendCondition, TemplateFunction},
+ };
+ 
+@@ -25,6 +26,13 @@ pub enum PayTo {
+     /// Gate the output's spend on a condition tree (MAST) of alternative spend paths. The output commits the Merkle
+     /// root over these leaves; a spender later reveals exactly one leaf plus an inclusion proof.
+     Conditions(Vec<SpendCondition>),
++    /// Both paths (`KeyAndScript`): the key path `spend_key` and a condition tree over `conditions`, which the engine
++    /// already accepts as an output authorization but no wallet could create. With a `spend_key` nobody can sign for
++    /// (a point with no known discrete log) the output is spendable only by its leaves, as in a two-party escrow.
++    KeyAndConditions {
++        spend_key: RistrettoPublicKeyBytes,
++        conditions: Vec<SpendCondition>,
++    },
+ }
+ 
+ impl PayTo {
+@@ -34,7 +42,7 @@ impl PayTo {
+             Self::StealthPublicKey => None,
+             Self::AccessRule(rule) => Some(Cow::Owned(vec![SpendCondition::access_rule(rule.clone())])),
+             Self::TemplateFunction(func) => Some(Cow::Owned(vec![SpendCondition::template_function(func.clone())])),
+-            Self::Conditions(conditions) => Some(Cow::Borrowed(conditions)),
++            Self::Conditions(conditions) | Self::KeyAndConditions { conditions, .. } => Some(Cow::Borrowed(conditions)),
+         }
+     }
+ }
+diff --git a/crates/wallet/crypto/src/stealth.rs b/crates/wallet/crypto/src/stealth.rs
+index 4d972596d..bea34ccc4 100644
+--- a/crates/wallet/crypto/src/stealth.rs
++++ b/crates/wallet/crypto/src/stealth.rs
+@@ -82,6 +82,12 @@ pub fn pay_to_output_authorization(
+     pay_to: &PayTo,
+     derive_stealth_key: impl FnOnce() -> RistrettoPublicKeyBytes,
+ ) -> Result<SpendAuthorization, WalletCryptoError> {
++    if let PayTo::KeyAndConditions { spend_key, conditions } = pay_to {
++        return Ok(SpendAuthorization::KeyAndScript {
++            spend_key: *spend_key,
++            condition_root: validated_condition_root(conditions)?,
++        });
++    }
+     match pay_to.conditions() {
+         None => Ok(SpendAuthorization::Key(derive_stealth_key())),
+         Some(conditions) => Ok(SpendAuthorization::Script(validated_condition_root(&conditions)?)),
+@@ -426,6 +432,27 @@ mod tests {
+         AccessRule::Restricted(RestrictedAccessRule::Require(RequireRule::AnyOf(requirements)))
+     }
+ 
++    #[test]
++    fn key_and_conditions_commits_both_paths() {
++        let spend_key = RistrettoPublicKey::from_secret_key(&RistrettoSecretKey::from(7u64)).to_byte_type();
++        let conditions = vec![
++            SpendCondition::access_rule(AccessRule::AllowAll),
++            SpendCondition::access_rule(AccessRule::DenyAll),
++        ];
++        let auth = pay_to_output_authorization(
++            &PayTo::KeyAndConditions {
++                spend_key,
++                conditions: conditions.clone(),
++            },
++            || unreachable!("the key path is given, not derived"),
++        )
++        .unwrap();
++        assert_eq!(auth, SpendAuthorization::KeyAndScript {
++            spend_key,
++            condition_root: condition_root(&conditions).unwrap(),
++        });
++    }
++
+     fn assert_rejects_pay_to(pay_to: PayTo) {
+         let err = pay_to_output_authorization(&pay_to, RistrettoPublicKeyBytes::default)
+             .expect_err("a pay_to whose leaf cannot be revealed at spend time must be rejected");
+diff --git a/crates/wallet/ootle-rs/src/stealth/spec.rs b/crates/wallet/ootle-rs/src/stealth/spec.rs
+index b5685fa31..6fd40cc0f 100644
+--- a/crates/wallet/ootle-rs/src/stealth/spec.rs
++++ b/crates/wallet/ootle-rs/src/stealth/spec.rs
+@@ -10,7 +10,7 @@ use tari_ootle_wallet_crypto::{memo::Memo, pay_to::PayTo};
+ use tari_template_lib_types::{
+     Amount,
+     ResourceAddress,
+-    crypto::{PedersenCommitmentBytes, UtxoTag},
++    crypto::{PedersenCommitmentBytes, RistrettoPublicKeyBytes, UtxoTag},
+     stealth::{RevealedOutput, SpendCondition, StealthInput, TemplateFunction},
+ };
+ 
+@@ -234,6 +234,12 @@ impl Output {
+         self.with_pay_to(PayTo::Conditions(conditions))
+     }
+ 
++    /// Gate this output's spend on BOTH a key path (`spend_key`) and a condition tree over `conditions`
++    /// (`KeyAndScript`). Pass a `spend_key` with no known discrete log to make an escrow that only its leaves can spend.
++    pub fn with_key_and_spend_conditions(self, spend_key: RistrettoPublicKeyBytes, conditions: Vec<SpendCondition>) -> Self {
++        self.with_pay_to(PayTo::KeyAndConditions { spend_key, conditions })
++    }
++
+     pub fn with_utxo_tag(mut self, utxo_tag: UtxoTag) -> Self {
+         self.utxo_tag = Some(utxo_tag);
+         self
+-- 
+2.43.0
+

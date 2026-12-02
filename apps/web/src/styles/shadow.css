@@ -1,0 +1,324 @@
+/*
+ * Shadow identity layer.
+ *
+ * Loaded after global.css. Holds the components introduced with the Shadow
+ * artwork (hero mascot, entry grid, swap layout, transaction states) so the
+ * older stylesheet does not have to be rewritten wholesale. Colours come only
+ * from tokens.css. No glow, blur or glass: the illustrations carry the
+ * personality and the chrome stays quiet.
+ */
+
+/* --- Brand mark ---------------------------------------------------------- */
+.ss-brandmark {
+  box-shadow: 0 0 0 1px var(--brand-line);
+  background: var(--surface-0);
+}
+
+/* --- Hero ---------------------------------------------------------------- */
+.ss-hero-mascot {
+  margin: 0;
+  justify-self: center;
+  width: min(460px, 78vw);
+}
+.ss-hero-mascot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
+}
+@media (max-width: 999px) {
+  /* Below the two-column breakpoint the art follows the copy and shrinks, so the
+     primary actions stay above the fold on a phone. */
+  .ss-hero-mascot {
+    width: min(320px, 72vw);
+    order: 2;
+  }
+}
+.ss-display em {
+  font-style: normal;
+  color: var(--brand);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+
+/* --- Status chips used by the entry grid ---------------------------------- */
+.ss-chip--ok {
+  color: var(--up);
+  background: var(--up-wash);
+  border-color: rgba(52, 211, 153, 0.32);
+}
+.ss-chip--warn {
+  color: var(--warn);
+  background: var(--warn-wash);
+  border-color: rgba(251, 191, 36, 0.32);
+}
+.ss-chip--neutral {
+  color: var(--text-2);
+  background: var(--muted-wash);
+  border-color: var(--line-2);
+}
+
+/* --- Entry points --------------------------------------------------------- */
+.ss-entry-grid {
+  display: grid;
+  gap: var(--s-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+}
+.ss-entry {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-5);
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line-1);
+  background: var(--surface-2);
+  color: var(--text-1);
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+.ss-entry:hover:not(:disabled) {
+  border-color: var(--cyan-line);
+  background: var(--surface-3);
+}
+.ss-entry:focus-visible {
+  box-shadow: var(--focus-ring);
+}
+.ss-entry:disabled {
+  cursor: default;
+}
+.ss-entry__title {
+  font-weight: 650;
+  font-size: var(--text-lg);
+  letter-spacing: -0.01em;
+}
+.ss-entry__body {
+  color: var(--text-2);
+  font-size: var(--text-base);
+  line-height: 1.55;
+}
+.ss-entry__cta {
+  margin-top: auto;
+  color: var(--cyan);
+  font-weight: 600;
+  font-size: var(--text-md);
+}
+.ss-entry:disabled .ss-entry__cta {
+  color: var(--text-3);
+}
+
+/* --- Swap layout ------------------------------------------------------------ */
+.ss-swap-layout {
+  display: grid;
+  gap: var(--s-5);
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+@media (min-width: 1000px) {
+  .ss-swap-layout {
+    grid-template-columns: minmax(0, 560px) minmax(0, 380px);
+    justify-content: center;
+  }
+  .ss-swap-aside {
+    position: sticky;
+    top: calc(var(--nav-h) + var(--s-4));
+  }
+}
+.ss-swap-main,
+.ss-swap-aside {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  min-width: 0;
+}
+.ss-swap-card {
+  border-color: var(--brand-line);
+}
+.ss-swap-fields {
+  display: grid;
+  gap: var(--s-3);
+}
+.ss-amount {
+  font-size: var(--text-2xl);
+  font-variant-numeric: tabular-nums;
+  height: auto;
+  padding-top: var(--s-3);
+  padding-bottom: var(--s-3);
+}
+.ss-swap-flip {
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid var(--brand-line);
+  background: var(--brand-wash);
+  color: var(--brand);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+  font-size: var(--text-xs);
+  letter-spacing: -0.1em;
+}
+.ss-swap-flip:hover:not(:disabled) {
+  background: var(--brand-line);
+  transform: scale(1.1);
+}
+.ss-swap-flip:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* --- Transaction states ------------------------------------------------------ */
+.ss-txstate {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-4);
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-md);
+  border: 1px solid var(--line-2);
+  background: var(--surface-3);
+  min-width: 0;
+}
+.ss-txstate--art {
+  align-items: center;
+}
+.ss-txstate__art {
+  flex: none;
+  width: 96px;
+  height: 96px;
+  border-radius: var(--r-md);
+}
+.ss-txstate__art--success {
+  width: 200px;
+  height: 200px;
+}
+@media (max-width: 600px) {
+  .ss-txstate--art {
+    flex-direction: column;
+    text-align: center;
+  }
+  .ss-txstate__art {
+    width: 80px;
+    height: 80px;
+  }
+  .ss-txstate__art--success {
+    width: min(60vw, 220px);
+    height: auto;
+    aspect-ratio: 1 / 1;
+  }
+}
+.ss-txstate__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.ss-txstate__title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-weight: 650;
+  color: var(--text-1);
+}
+.ss-txstate__glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  font-size: 12px;
+  border: 1px solid currentColor;
+}
+.ss-txstate__detail {
+  color: var(--text-2);
+  font-size: var(--text-md);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ss-txstate--progress { border-color: var(--cyan-line); }
+.ss-txstate--progress .ss-txstate__glyph { color: var(--cyan); }
+.ss-txstate--ok { border-color: rgba(52, 211, 153, 0.4); background: var(--up-wash); }
+.ss-txstate--ok .ss-txstate__glyph { color: var(--up); }
+.ss-txstate--warn { border-color: rgba(251, 191, 36, 0.4); background: var(--warn-wash); }
+.ss-txstate--warn .ss-txstate__glyph { color: var(--warn); }
+.ss-txstate--danger { border-color: rgba(251, 113, 133, 0.4); background: var(--down-wash); }
+.ss-txstate--danger .ss-txstate__glyph { color: var(--down); }
+.ss-txstate--neutral .ss-txstate__glyph { color: var(--brand); }
+
+@media (forced-colors: active) {
+  .ss-entry,
+  .ss-txstate {
+    border: 1px solid CanvasText;
+  }
+}
+
+/* --- Entry grid: three columns on desktop so six cards make two full rows --- */
+@media (min-width: 1000px) {
+  .ss-entry-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* --- Swap sidebar ------------------------------------------------------------ */
+.ss-aside-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--s-3);
+  color: var(--text-2);
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+.ss-aside-list strong {
+  color: var(--text-1);
+  font-weight: 600;
+}
+
+/* --- Home: the cross-chain sculpture is supporting art, not a second hero --- */
+.ss-sculpture-band {
+  border-radius: var(--r-xl);
+  border: 1px solid var(--line-1);
+  padding: var(--s-4);
+  background: var(--surface-2);
+  max-width: 720px;
+  width: 100%;
+  margin: 0 auto;
+}
+.ss-sculpture-band canvas,
+.ss-sculpture-band .ss-sculpture,
+.ss-sculpture-band img {
+  max-height: 380px;
+  object-fit: contain;
+}
+
+/* --- Cross-layer market header ---------------------------------------------- */
+.ss-xlayer-header {
+  display: grid;
+  gap: var(--s-4);
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) 180px;
+  padding: var(--s-5);
+  border-radius: var(--r-xl);
+  border: 1px solid var(--brand-line);
+  background: var(--grad-brand), var(--surface-2);
+}
+.ss-xlayer-header__art {
+  width: 180px;
+  height: 180px;
+  border-radius: var(--r-lg);
+}
+@media (max-width: 640px) {
+  .ss-xlayer-header {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ss-xlayer-header__art {
+    order: -1;
+    width: 120px;
+    height: 120px;
+  }
+}

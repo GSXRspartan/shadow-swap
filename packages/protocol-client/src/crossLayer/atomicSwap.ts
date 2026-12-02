@@ -130,8 +130,8 @@ export const L1_HTLC_REFUND_BLOCKS = 720;
  * with its own constants cannot silently shorten a refund window.
  */
 export const CHAIN_TIMING: Readonly<Record<'esmeralda' | 'mainnet', ChainTiming>> = {
-  esmeralda: { l1TargetTimePerAlgo: 60, l1Algorithms: 2, l1BlocksPerL2Epoch: 80 },
-  mainnet: { l1TargetTimePerAlgo: 240, l1Algorithms: 2, l1BlocksPerL2Epoch: 60 },
+  esmeralda: { l1TargetTimePerAlgo: 60, l1Algorithms: 2, l1BlocksPerL2Epoch: 80, l2EpochLagBlocks: 100 },
+  mainnet: { l1TargetTimePerAlgo: 240, l1Algorithms: 2, l1BlocksPerL2Epoch: 60, l2EpochLagBlocks: 780 },
 };
 
 export interface ChainTiming {
@@ -140,6 +140,141 @@ export interface ChainTiming {
   readonly l1Algorithms: number;
   /** L1 `vn_epoch_length`: how many L1 blocks make one L2 epoch. */
   readonly l1BlocksPerL2Epoch: number;
+  /**
+   * Ootle `base_layer_confirmations`: validators derive the current epoch from the L1 block this
+   * many below the tip (tari-ootle `consensus_constants.rs`: ESMERALDA 100, MAINNET 780, the same
+   * at v0.50.1 and v0.57.0; `tari_swarm_daemon` "A validator's epoch oracle reads the base layer
+   * at `tip - base_layer_confirmations`").
+   */
+  readonly l2EpochLagBlocks: number;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The two deadlines run on ONE clock
+// ---------------------------------------------------------------------------------------------
+//
+// Ootle derives its epoch from Minotari: `epoch = (l1Tip - base_layer_confirmations) /
+// vn_epoch_length` (tari-ootle `epoch_oracles/src/base_layer/oracle.rs`, "Epochs are derived as
+// `height / epoch_length`"). So the L2 deadline is an L1 HEIGHT in disguise, and the gap between
+// "the last block at which an L2 claim can commit" and "the first block at which the L1 refund
+// opens" is a fixed number of L1 blocks, whatever the hash rate does. Fast blocks shorten the
+// WALL-CLOCK time in that gap; they cannot shrink the gap itself.
+//
+// That turns two things that were assumptions into readings:
+//   * a fresh L2 epoch reading BOUNDS the L1 tip from below, with no speed assumption; and
+//   * a fresh L1 tip reading BOUNDS the L2 epoch from below, so a lagging indexer cannot make a
+//     claim look earlier than it is.
+
+/** The first L1 height at which validators are in `epoch` (claims for an escrow expiring at `epoch` stop committing here). */
+export function l1HeightAtEpochStart(timing: ChainTiming, epoch: number): number {
+  return epoch * timing.l1BlocksPerL2Epoch + timing.l2EpochLagBlocks;
+}
+
+/** The L2 epoch validators are in when the L1 tip is `l1Tip`. */
+export function l2EpochAtL1Height(timing: ChainTiming, l1Tip: number): number {
+  return Math.max(0, Math.floor((l1Tip - timing.l2EpochLagBlocks) / timing.l1BlocksPerL2Epoch));
+}
+
+/** L1 confirmations the second claim must reach before the refund opens. Equals `CROSS_LAYER_L1_CONFIRMATIONS` (asserted by test). */
+export const L1_CLAIM_DEPTH_BLOCKS = 10;
+
+/**
+ * The fewest L1 blocks allowed between the L2 claim window closing and the L1 refund opening:
+ * one whole epoch for the second claimant to observe the reveal and broadcast, plus the claim's
+ * confirmation depth. Measured in BLOCKS, so no block rate enters it.
+ */
+export function minimumDeadlineGapBlocks(timing: ChainTiming): number {
+  return timing.l1BlocksPerL2Epoch + L1_CLAIM_DEPTH_BLOCKS;
+}
+
+/**
+ * The rate-independent deadline check: L1 blocks between the L2 claim window closing and the L1
+ * refund height. Uses no tip and no epoch reading, so neither a stale reading nor a burst of fast
+ * blocks can move it.
+ */
+export function deadlineGapCheck(
+  proposed: { readonly l1RefundHeight: number; readonly l2ExpiresAtEpoch: number },
+  network: 'esmeralda' | 'mainnet',
+): { readonly safe: true; readonly gapBlocks: number } | { readonly safe: false; readonly gapBlocks: number; readonly reason: string } {
+  const timing = CHAIN_TIMING[network];
+  const close = l1HeightAtEpochStart(timing, proposed.l2ExpiresAtEpoch);
+  const gapBlocks = proposed.l1RefundHeight - close;
+  const required = minimumDeadlineGapBlocks(timing);
+  if (gapBlocks < required) {
+    return {
+      safe: false,
+      gapBlocks,
+      reason: `The L2 claim window closes at L1 height ${close} (epoch ${proposed.l2ExpiresAtEpoch} x ${timing.l1BlocksPerL2Epoch} + ${timing.l2EpochLagBlocks}) and the L1 refund opens at ${proposed.l1RefundHeight}: ${gapBlocks} blocks, fewer than the ${required} needed to observe the reveal and bury an L1 claim ${L1_CLAIM_DEPTH_BLOCKS} deep. This is counted in blocks, so no block rate makes it safe.`,
+    };
+  }
+  return { safe: true, gapBlocks };
+}
+
+/**
+ * Whether a live (indexer epoch, L1 tip) pair agrees with this build's timing constants. Every
+ * deadline check above relies on them, so an operator checks this against the real network
+ * before anything is funded (tools/l1-companion/check-network.mjs). An indexer may trail the
+ * validators slightly; more than one epoch apart means a constant or a reading is wrong.
+ */
+export function clockAgreement(timing: ChainTiming, epoch: number, l1Tip: number): { readonly ok: boolean; readonly epochStartHeight: number; readonly impliedEpoch: number } {
+  const epochStartHeight = l1HeightAtEpochStart(timing, epoch);
+  const impliedEpoch = l2EpochAtL1Height(timing, l1Tip);
+  return { ok: l1Tip >= epochStartHeight && impliedEpoch - epoch <= 1, epochStartHeight, impliedEpoch };
+}
+
+export interface ReconciledClocks {
+  /** max(indexer epoch, epoch implied by the L1 tip). Higher is the cautious direction for every commitment. */
+  readonly l2CurrentEpoch?: number;
+  /** max(L1 tip, height implied by the L2 epoch). Higher is the cautious direction for every commitment. */
+  readonly l1TipHeight?: number;
+  /** The indexer's own epoch, unmodified: what consensus is most likely to use for an ALREADY-disclosed claim. */
+  readonly l2IndexerEpoch?: number;
+  readonly notes: readonly string[];
+}
+
+/**
+ * Folds each chain's reading into a bound on the other. Each output is the larger of what was
+ * read and what the other chain implies, because for funding and first disclosure an
+ * over-estimate only refuses a step that was safe.
+ */
+export function reconcileClocks(
+  network: 'esmeralda' | 'mainnet' | undefined,
+  read: { readonly l2CurrentEpoch?: number; readonly l1TipHeight?: number; readonly l1TipIsEstimate?: boolean },
+): ReconciledClocks {
+  if (network === undefined) {
+    return {
+      ...(read.l2CurrentEpoch === undefined ? {} : { l2CurrentEpoch: read.l2CurrentEpoch, l2IndexerEpoch: read.l2CurrentEpoch }),
+      ...(read.l1TipHeight === undefined ? {} : { l1TipHeight: read.l1TipHeight }),
+      notes: [],
+    };
+  }
+  const timing = CHAIN_TIMING[network];
+  const notes: string[] = [];
+  let epoch = read.l2CurrentEpoch;
+  let tip = read.l1TipHeight;
+  if (read.l2CurrentEpoch !== undefined) {
+    const floor = l1HeightAtEpochStart(timing, read.l2CurrentEpoch);
+    if (tip === undefined || tip < floor) {
+      if (tip !== undefined) notes.push(`The L1 tip read as ${tip}, but L2 is at epoch ${read.l2CurrentEpoch}, which needs L1 at ${floor} or more. The L1 reading is behind (a syncing node, or an old extrapolation); ${floor} is used.`);
+      tip = tip === undefined ? undefined : floor;
+    }
+  }
+  // Only a READING of the L1 tip is evidence of the epoch. An estimate is biased upward on purpose,
+  // so raising the epoch from it would only hide a claim that can still land, or offer a refund the
+  // template would refuse — pessimism with no safety in it.
+  if (read.l1TipHeight !== undefined && read.l1TipIsEstimate !== true) {
+    const implied = l2EpochAtL1Height(timing, read.l1TipHeight);
+    if (epoch === undefined || epoch < implied) {
+      if (epoch !== undefined) notes.push(`The indexer reports epoch ${epoch}, but an L1 tip of ${read.l1TipHeight} puts validators in epoch ${implied}. The indexer is behind; ${implied} is used for every deadline check.`);
+      epoch = epoch === undefined ? undefined : implied;
+    }
+  }
+  return {
+    ...(epoch === undefined ? {} : { l2CurrentEpoch: epoch }),
+    ...(tip === undefined ? {} : { l1TipHeight: tip }),
+    ...(read.l2CurrentEpoch === undefined ? {} : { l2IndexerEpoch: read.l2CurrentEpoch }),
+    notes,
+  };
 }
 
 /** The effective L1 block interval in seconds, from the dual-PoW target times. */
@@ -230,6 +365,8 @@ export function deriveTimeouts(input: TimeoutInputs): DerivedTimeouts {
   }
   const l2ExpiresAtEpoch = input.l2CurrentEpoch + l2Epochs;
   const claimMarginSeconds = l1WindowSeconds - l2Epochs * epochSeconds;
+  const gap = deadlineGapCheck({ l1RefundHeight, l2ExpiresAtEpoch }, input.network);
+  if (!gap.safe) throw new Error(`${gap.reason} (Are the tip ${input.l1TipHeight} and epoch ${input.l2CurrentEpoch} from the same moment?)`);
 
   return {
     l1RefundHeight,
@@ -286,6 +423,9 @@ export function checkProposedTimeouts(
       reason: `The L2 deadline (${l2RemainingSeconds}s away) is not earlier than the L1 one (${l1RemainingSeconds}s away). The secret holder reveals by claiming the leg that expires first, so an L2 leg that outlives the L1 leg would let the preimage appear with no time left to use it.`,
     };
   }
+  // Independent of both readings above: the gap between the two deadlines, in blocks.
+  const gap = deadlineGapCheck(proposed, input.network);
+  if (!gap.safe) return { safe: false, reason: gap.reason };
   const margin = l1RemainingSeconds - l2RemainingSeconds;
   const required = l1RemainingSeconds * CLAIM_MARGIN_FRACTION;
   if (margin < required) {

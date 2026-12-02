@@ -1,0 +1,60 @@
+{
+ "xtmSeller": {
+  "wallet": "A",
+  "probe": {
+   "version": "6.3.0-pre.6",
+   "networkByte": 16,
+   "methods": {
+    "SendShaAtomicSwapTransaction": "allowed",
+    "ClaimShaAtomicSwapTransaction": "allowed",
+    "ClaimHtlcRefundTransaction": "allowed"
+   }
+  },
+  "verdict": {
+   "ok": false,
+   "reasons": [
+    "wallet 6.3.0-pre.6 is not known to build an HTLC that proves its amount; the counterparty would refuse it and the XTM would stay locked until the refund height"
+   ],
+   "facts": {
+    "version": "6.3.0-pre.6",
+    "network": "localnet",
+    "amountPromise": "not-established"
+   }
+  }
+ },
+ "tariSeller": {
+  "wallet": "B",
+  "probe": {
+   "version": "6.3.0-pre.6",
+   "networkByte": 16,
+   "methods": {
+    "SendShaAtomicSwapTransaction": "allowed",
+    "ClaimShaAtomicSwapTransaction": "allowed",
+    "ClaimHtlcRefundTransaction": "allowed"
+   }
+  },
+  "verdict": {
+   "ok": true,
+   "reasons": [],
+   "facts": {
+    "version": "6.3.0-pre.6",
+    "network": "localnet",
+    "amountPromise": "not-established"
+   }
+  }
+ },
+ "watcherIndexer": {
+  "info": {
+   "version": "0.57.0",
+   "network": "localnet",
+   "transaction_retention_epochs": null,
+   "index_gossiped_transactions": true,
+   "verify_substate_proofs": true
+  },
+  "verdict": {
+   "ok": true,
+   "reasons": [],
+   "epochsNeeded": 74
+  }
+ }
+}
