@@ -251,18 +251,10 @@ async function setup() {
 
 // ---- HTLC registry (R9) -------------------------------------------------------------------------------------
 
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+import { createHtlcRegistry } from './htlc-registry.mjs';
+const _htlcRegistry = createHtlcRegistry(path.join(runDir, 'htlc-registry'));
 function reserveHtlc(outputHashHex, swapNonce) {
-  const dir = path.join(runDir, 'htlc-registry');
-  mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, outputHashHex.toLowerCase());
-  try {
-    writeFileSync(file, swapNonce, { flag: 'wx', mode: 0o600 });
-    return true;
-  } catch (e) {
-    if (e.code !== 'EEXIST') throw e;
-    return readFileSync(file, 'utf8') === swapNonce;
-  }
+  return _htlcRegistry.reserve(outputHashHex, swapNonce);
 }
 
 // ---- observation --------------------------------------------------------------------------------------------

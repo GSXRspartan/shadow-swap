@@ -7,10 +7,13 @@
 //   node tools/l1-companion/submarine-preflight.mjs --network esmeralda --role xtmSeller \
 //        [--wallet-grpc 127.0.0.1:18143] [--base-node-grpc 127.0.0.1:18142] [--indexer URL ...] [--json]
 //        [--known-amount-promising-version <released version>]
+//        [--ootle-tool /path/to/ootle-submarine-esmeralda]   # checked when network=esmeralda
 //
 // PASS means every prerequisite this machine can check is met. It does NOT make a public-network swap available: the
 // app keeps refusing it (CONSENSUS_UNSAFE) until the network enforces lock admission, and a locally patched wallet is
 // never accepted as proof of anything on a public network.
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createCompanion } from './companion.mjs';
 
@@ -34,6 +37,7 @@ if (!['xtmSeller', 'tariSeller'].includes(role)) {
   console.error('--role must be xtmSeller or tariSeller');
   process.exit(2);
 }
+const ootleTool = arg('--ootle-tool', process.env.OOTLE_TOOL ?? null);
 const DEFAULT_INDEXERS = {
   esmeralda: ['https://esme-indexer-a.ootle.tari.com', 'https://esme-indexer-b.ootle.tari.com'],
   localnet: ['http://127.0.0.1:18300'],
@@ -43,6 +47,30 @@ const timing = sub.SUBMARINE_TIMING[network];
 
 const checks = [];
 const check = (id, ok, detail, blocking = true) => checks.push({ id, ok, blocking, detail });
+
+// Check the ootle-submarine binary when running on esmeralda (or when explicitly given)
+if (network === 'esmeralda' || ootleTool) {
+  const tool = ootleTool;
+  if (!tool) {
+    check('l2.ootle-tool', false, 'OOTLE_TOOL not set; set it to the path of ootle-submarine-esmeralda');
+  } else if (!existsSync(tool)) {
+    check('l2.ootle-tool', false, `${tool}: file not found; build with: cargo build --features esmeralda --bin ootle-submarine-esmeralda --manifest-path tools/ootle-submarine/Cargo.toml --release`);
+  } else {
+    try {
+      execFileSync(tool, [], { timeout: 5_000, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+      check('l2.ootle-tool', false, `${tool}: unexpected success exit (expected usage error)`);
+    } catch (e) {
+      const output = String(e.stderr ?? '') + String(e.stdout ?? '');
+      if (e.status === 1 && output.includes('ootle-submarine-esmeralda')) {
+        check('l2.ootle-tool', true, `${tool} present, responds with usage (Esmeralda binary confirmed)`);
+      } else if (e.status === 1 && output.includes('usage:')) {
+        check('l2.ootle-tool', true, `${tool} present and responsive`);
+      } else {
+        check('l2.ootle-tool', false, `${tool}: unexpected output (status ${e.status}): ${output.slice(0, 120)}`);
+      }
+    }
+  }
+}
 
 const companion = createCompanion({ walletAddress: arg('--wallet-grpc', '127.0.0.1:18143'), baseNodeAddress: arg('--base-node-grpc', '127.0.0.1:18142') });
 let tip = null;

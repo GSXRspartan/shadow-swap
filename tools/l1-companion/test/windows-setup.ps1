@@ -98,7 +98,7 @@ $ErrorActionPreference = 'Stop'
 
 $WalletGrpc   = '127.0.0.1:18143'
 $BaseNodeGrpc = '127.0.0.1:18142'
-$RepoBranch   = 'claude/shadow-swap-production-ic95d9'
+$RepoBranch   = 'ccr-7ed06a34-40syzz'
 $RepoUrl      = 'https://github.com/GSXRspartan/shadow-swap.git'
 $FaucetUrl    = 'https://testnet-faucet.supportxtm.com/'
 $TestScript   = 'tools\l1-companion\test\esmeralda-htlc.mjs'

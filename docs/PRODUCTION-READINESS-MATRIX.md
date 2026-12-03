@@ -68,7 +68,8 @@ This document is updated at the end of each development session that changes rea
 | `web` (Vite/Vitest) | 561 | ✅ PASS |
 | `l1-companion` unit | 6 | ✅ PASS |
 | `esmeralda-htlc` unit | 102 | ✅ PASS |
-| `ootle-submarine` Rust lib | N/A | WASM toolchain not installed in cloud env; release build passes |
+| `esmeralda-agent` unit (P3) | 13 | ✅ PASS |
+| `ootle-submarine` Rust lib | 0 | ✅ PASS (WASM toolchain installed; library has no inline unit tests; correct) |
 
 ## 6. What must happen before an Esmeralda swap
 

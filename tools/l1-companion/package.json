@@ -8,7 +8,7 @@
     "shadow-swap-bridge": "./launch-bridge.mjs"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test 'test/*.test.mjs' 'test/*.unit.mjs'",
     "start": "node launch-bridge.mjs",
     "bridge:status": "node launch-bridge.mjs --status",
     "bridge:stop": "node launch-bridge.mjs --stop"
