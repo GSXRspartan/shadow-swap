@@ -4,9 +4,9 @@ A reproducible procedure for the developer's own machine. It qualifies `sha256-s
 pairs the operator controls**, with minimal values, every transaction approved by hand, and every outcome read back
 independently from both chains.
 
-**It cannot start yet.** Three blocking preconditions are unmet today (§1). Everything up to and including the preflight
-(§3) is read-only and can be run now to check the machine. Nothing in this runbook enables a swap in the app: the app
-keeps refusing public networks with `CONSENSUS_UNSAFE` until the network enforces lock admission, and refuses mainnet
+**Two blocking preconditions remain unmet** (§1). P3 (agent build) is now met. Everything up to and including the
+preflight (§3) is read-only and can be run now. Nothing in this runbook enables a swap in the app: the app keeps
+refusing public networks with `CONSENSUS_UNSAFE` until the network enforces lock admission (P1), and refuses mainnet
 unconditionally.
 
 > Locally patched binaries are not evidence of public-network compatibility. A LocalNet result shows that the protocol
@@ -18,7 +18,7 @@ unconditionally.
 |---|---|---|---|
 | P1 | Esmeralda validators enforce stealth input lock admission (upstream release, network activation) | release notes + the indexer's reported version in the cohort the app accepts; the app's `stealthInputLockAdmission` flag for the generation is set by a reviewed code change, not by configuration | **not met** (fix held privately for coordinated disclosure) |
 | P2 | A released Minotari console wallet whose HTLC proves its amount (or the opening-export alternative) | its version is added to `amountPromisingVersions` by a reviewed change after the operator verifies the promise on chain (§5) | **not met** |
-| P3 | An agent build for Esmeralda: today `ootle-submarine-localnet` is compiled with the `localnet` feature and refuses any other network, and `cross-layer.mjs` drives LocalNet wallets | a reviewed build with an Esmeralda network profile, the approval prompt on (`--approve prompt`), and no auto-approval path | **not met** |
+| P3 | An agent build for Esmeralda: today `ootle-submarine-localnet` is compiled with the `localnet` feature and refuses any other network, and `cross-layer.mjs` drives LocalNet wallets | a reviewed build with an Esmeralda network profile, the approval prompt on (`--approve prompt`), and no auto-approval path | **met** (`tools/ootle-submarine/src/bin/esmeralda.rs` + `tools/l1-companion/esmeralda-agent.mjs`, built with `cargo build --features esmeralda --bin ootle-submarine-esmeralda`) |
 | P4 | Operator approval to request faucet funds and to submit each transaction | written, per session | required each time |
 
 ## 2. Machine and versions (read-only)
@@ -57,6 +57,23 @@ indexers; the L1/L2 clock against the timing profile; whether a swap started now
 app's gate (reported, never changed).
 
 **Pass:** every line PASS except `gate.public-network` (a NOTE until P1 holds).
+
+## 3b. Agent build (P3 — now met)
+
+```bash
+# Build the Esmeralda step binary (from the shadow-swap repo root):
+cargo build --features esmeralda --bin ootle-submarine-esmeralda \
+  --manifest-path tools/ootle-submarine/Cargo.toml --release
+# Binary is at: tools/ootle-submarine/target/release/ootle-submarine-esmeralda
+
+# Self-test: should print usage and exit 1 (the binary refuses any network except Esmeralda):
+./tools/ootle-submarine/target/release/ootle-submarine-esmeralda && echo ok || echo "usage printed — expected"
+
+# The agent (Node.js): requires the binary via OOTLE_TOOL and a loopback Minotari wallet.
+# Runs in read-only mode without REAL_CROSSCHAIN_SUBMIT_ENV set (gate active, no writes).
+OOTLE_TOOL=./tools/ootle-submarine/target/release/ootle-submarine-esmeralda \
+  node tools/l1-companion/esmeralda-agent.mjs ./dry-run-dir 2>&1 | head -20
+```
 
 ## 4. Test wallets
 

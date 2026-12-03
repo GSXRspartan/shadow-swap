@@ -45,7 +45,9 @@ the HTLC amount public (privacy review there).
 2. The HTLC amount promise in a released Minotari wallet (or another trustless way to prove the HTLC amount).
 3. The Esmeralda validator version confirmed against the revision the tool is pinned to; the tool re-pinned if needed.
 4. A supervised run between two operator-controlled test wallets at minimal value, each transaction approved, outcomes
-   read back from two indexers (proof-verified) and a base node.
+   read back from two indexers (proof-verified) and a base node. The agent for this run is `tools/l1-companion/esmeralda-agent.mjs`;
+   the Ootle binary is `tools/ootle-submarine/src/bin/esmeralda.rs` (feature `esmeralda`). Both are ready to build
+   (item 3 above, `SUBMARINE_ESMERALDA_RUNBOOK.md §3b`).
 5. Network access from the qualifying machine (this environment's policy refuses the Esmeralda indexers).
 
 ## 5. Before mainnet

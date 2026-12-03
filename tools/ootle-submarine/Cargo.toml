@@ -38,6 +38,11 @@ tari_template_lib = { git = "https://github.com/tari-project/tari-ootle", rev = 
 private-lock-admission = []
 # A scenario runner against a local Ootle network (validator node + indexer). Throwaway keys; never a public network.
 localnet = ["dep:ootle-rs", "dep:tari_indexer_client", "dep:tokio"]
+# The step-only agent binary for use against the public Esmeralda testnet.
+# Provides the same step interface as ootle-submarine-localnet, with Network::Esmeralda.
+# DOES NOT enforce lock admission (gate is application-level). Use only once the
+# application gate (CONSENSUS_UNSAFE) is lifted by a reviewed upstream release.
+esmeralda = ["dep:ootle-rs", "dep:tari_indexer_client", "dep:tokio"]
 
 [lib]
 name = "ootle_submarine"
@@ -51,3 +56,8 @@ path = "src/main.rs"
 name = "ootle-submarine-localnet"
 path = "src/bin/localnet.rs"
 required-features = ["localnet"]
+
+[[bin]]
+name = "ootle-submarine-esmeralda"
+path = "src/bin/esmeralda.rs"
+required-features = ["esmeralda"]
