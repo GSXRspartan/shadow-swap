@@ -4,16 +4,16 @@
 // Esmeralda infrastructure: a local Minotari console wallet (loopback gRPC, via the companion), and
 // the ootle-submarine-esmeralda binary against a public Ootle indexer.
 //
-// GATE: This agent refuses to call any write step while the CONSENSUS_UNSAFE gate is active.
-// The gate is lifted when you set REAL_CROSSCHAIN_SUBMIT_ENV=1 AND the upstream Esmeralda network
-// enforces stealth input lock admission. Setting the env var before that point means you accept
-// the risk of the exposed escrow — a pending claim may be front-run and the swap may fail.
-// The SUBMARINE_ESMERALDA_RUNBOOK.md describes the three preconditions (P1 P2 P3) that must all
-// be met before that env var is set.
+// GATE: writes need BOTH (1) verified protocol compatibility and (2) operator consent; see network-gate.mjs.
+//   (1) is recorded, not configured: P1 (Esmeralda enforces stealth input lock admission) and P2 (a Minotari
+//       wallet release that promises the HTLC amount, and that release is the one in use). Today neither is
+//       recorded, so this agent is read-only on Esmeralda whatever the environment says.
+//   (2) REAL_CROSSCHAIN_SUBMIT_ENV=1 authorizes submissions once (1) holds. It can never stand in for (1).
+// SUBMARINE_ESMERALDA_RUNBOOK.md describes the preconditions.
 //
 // Usage:
 //   OOTLE_TOOL=/path/to/ootle-submarine-esmeralda \
-//   REAL_CROSSCHAIN_SUBMIT_ENV=1 \            # required for write steps (see gate above)
+//   REAL_CROSSCHAIN_SUBMIT_ENV=1 \            # operator consent; necessary, never sufficient (see gate above)
 //   node tools/l1-companion/esmeralda-agent.mjs <run-dir> \
 //        [--direction XTM_TO_TARI|TARI_TO_XTM]
 //        [--wallet-grpc 127.0.0.1:18143]        # xtmSeller wallet gRPC
@@ -25,7 +25,7 @@
 //
 // Both wallets must be on the Esmeralda network; the companion's loopback rule applies.
 // Re-running with the same <run-dir> resumes from the durable journals.
-// A dry-run with no REAL_CROSSCHAIN_SUBMIT_ENV set will read chain state without acting.
+// Without recorded compatibility and consent the agent reads chain state without acting.
 //
 // Environment: OOTLE_TOOL (required), REAL_CROSSCHAIN_SUBMIT_ENV (required for writes),
 //              INDEXER (single URL shorthand), VN_RPC
@@ -40,6 +40,7 @@ import { createInterface } from 'node:readline/promises';
 import { promisify } from 'node:util';
 import { createCompanion, loadServices, requireLoopback } from './companion.mjs';
 import { createStore } from '../submarine-localnet/store.mjs';
+import { assessProtocolCompatibility, authorizeNetworkWrites, hasOperatorConsent, NETWORK_COMPATIBILITY, OPERATOR_CONSENT_ENV } from './network-gate.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -53,7 +54,6 @@ const run = promisify(execFile);
 const TOOL = process.env.OOTLE_TOOL;
 if (!TOOL) throw new Error('set OOTLE_TOOL to the path of the ootle-submarine-esmeralda binary');
 
-const CONSENSUS_UNSAFE_GATE_ACTIVE = !String(process.env.REAL_CROSSCHAIN_SUBMIT_ENV || '').trim();
 
 const DEFAULT_INDEXERS = ['https://esme-indexer-a.ootle.tari.com', 'https://esme-indexer-b.ootle.tari.com'];
 const args = process.argv.slice(2);
@@ -79,6 +79,11 @@ const XTM_MICRO = '2000000';
 const TARI_MICRO = '10000000';
 const L2_CLAIM_FEE = '20000';
 const NETWORK = 'esmeralda';
+
+// Writes are blocked unless the network is recorded as compatible AND the operator consented. Evaluated once here
+// and re-checked (with the live wallet versions) before every write in perform().
+const COMPATIBILITY = assessProtocolCompatibility(NETWORK);
+const WRITES_BLOCKED = !COMPATIBILITY.compatible || !hasOperatorConsent(process.env);
 
 const wallets = direction === 'XTM_TO_TARI' ? { xtmSeller: walletGrpcA, tariSeller: walletGrpcB } : { xtmSeller: walletGrpcB, tariSeller: walletGrpcA };
 
@@ -152,25 +157,33 @@ const l1 = { xtmSeller: createCompanion({ walletAddress: wallets.xtmSeller }), t
 // ---- gate check ---------------------------------------------------------------------------------------------
 
 function checkGate() {
-  if (!CONSENSUS_UNSAFE_GATE_ACTIVE) return;
+  if (!WRITES_BLOCKED) return;
   log('');
-  log('CONSENSUS_UNSAFE: submarine swaps on Esmeralda are BLOCKED until the network enforces stealth input lock admission.');
-  log('  This run will operate in READ-ONLY mode: it checks chain state and prints what each party would do,');
+  log('WRITES BLOCKED: this run is READ-ONLY. It checks chain state and prints what each party would do,');
   log('  but no HTLC, escrow, claim or refund will be submitted.');
+  for (const b of COMPATIBILITY.blockers) log(`  ${b.code}: ${b.reason}`);
+  if (COMPATIBILITY.compatible) {
+    log(`  OPERATOR_CONSENT_REQUIRED: set ${OPERATOR_CONSENT_ENV}=1 to authorize submissions.`);
+  } else {
+    if (hasOperatorConsent(process.env)) log(`  ${OPERATOR_CONSENT_ENV} is set, but operator consent does not replace protocol compatibility; it has no effect here.`);
+    log('  Compatibility is recorded in network-gate.mjs by a reviewed code change once P1 and P2 are met upstream.');
+  }
   log('');
-  log('  The three preconditions required to lift the gate are:');
-  log('    P1  Esmeralda enforces stealth input lock admission in its consensus rules.');
-  log('    P2  The xtmSeller\'s console wallet proves the HTLC\'s amount (requires patched wallet or upstream release).');
-  log('    P3  This binary (ootle-submarine-esmeralda) is built and in OOTLE_TOOL.');
-  log('');
-  log('  Once P1 and P2 are met, re-run with REAL_CROSSCHAIN_SUBMIT_ENV=1 to lift the gate for this session.');
-  log('');
+}
+
+// Re-checked before every write: the recorded compatibility, the consent, and the wallet versions actually running.
+async function assertWritesAuthorized(action) {
+  if (WRITES_BLOCKED) throw new Error(`writes are blocked on ${NETWORK}: cannot perform ${action}`);
+  const walletVersions = [];
+  for (const role of ROLES) walletVersions.push((await l1[role].probeHtlcCapabilities()).version);
+  const auth = authorizeNetworkWrites({ network: NETWORK, env: process.env, walletVersions });
+  if (!auth.allowed) throw new Error(`${auth.blockers[0].code}: cannot perform ${action} on ${NETWORK}: ${auth.blockers.map((b) => b.reason).join('; ')}`);
 }
 
 // ---- setup --------------------------------------------------------------------------------------------------
 
 async function capabilityCheck() {
-  const policy = { network: NETWORK, amountPromisingVersions: [] };
+  const policy = { network: NETWORK, amountPromisingVersions: [...NETWORK_COMPATIBILITY[NETWORK].amountPromisingWalletVersions] };
   const out = {};
   for (const role of ROLES) {
     const probe = await l1[role].probeHtlcCapabilities();
@@ -184,8 +197,8 @@ async function capabilityCheck() {
 async function setup() {
   if (shared.exists('terms.json')) return shared.read('terms.json');
   checkGate();
-  if (CONSENSUS_UNSAFE_GATE_ACTIVE) {
-    log('READ-ONLY: setup skipped (gate active). Re-run with REAL_CROSSCHAIN_SUBMIT_ENV=1 once P1 and P2 are met.');
+  if (WRITES_BLOCKED) {
+    log('READ-ONLY: setup skipped (writes blocked, see above).');
     return null;
   }
 
@@ -416,7 +429,7 @@ async function observe(role, record, tip, epoch, out, esc, obsEscrow) {
 
 async function perform(role, action, record, tip, epoch) {
   const terms = record.terms;
-  if (CONSENSUS_UNSAFE_GATE_ACTIVE) throw new Error(`CONSENSUS_UNSAFE gate active: cannot perform ${action} on Esmeralda`);
+  await assertWritesAuthorized(action);
   switch (action) {
     case 'FUND_L1': {
       const r = await fundL1Htlc(l1.xtmSeller, { address: readBoard().tariSellerAddress, amountMicroRaw: terms.xtmAmountMicro, feePerGramRaw: FEE_PER_GRAM });
@@ -513,9 +526,9 @@ async function tick() {
       log(`tariSeller: the escrow funding did not land; funding may be retried`);
     }
     const view = writeSession(role, record, o.observation);
-    if (CONSENSUS_UNSAFE_GATE_ACTIVE) {
+    if (WRITES_BLOCKED) {
       const actions = sub.decideSubmarineActions({ profile: record.profile, role, timing: TIMING, journal: record.journal, observation: o.observation, fundL1By: record.terms.fundL1By });
-      if (actions.length > 0) log(`${role} [h${tip} e${epoch.epoch}] would act: ${actions.join(', ')} (gate active — read-only)`);
+      if (actions.length > 0) log(`${role} [h${tip} e${epoch.epoch}] would act: ${actions.join(', ')} (writes blocked — read-only)`);
       continue;
     }
     const actions = sub.decideSubmarineActions({ profile: record.profile, role, timing: TIMING, journal: record.journal, observation: o.observation, fundL1By: record.terms.fundL1By });
@@ -564,7 +577,7 @@ async function finish(done, outcome) {
     l2: { escrow: esc.state, validator: esc.validator ?? null, indexerProof: esc.indexer ?? null, escrowEpoch: esc.spec?.escrowEpoch ?? null },
     l1Txs: { fund: fx.l1FundTx ?? null, claim: ft.l1ClaimTx?.id ?? null, refund: fx.l1RefundTx?.id ?? null },
     l2Txs: { fund: ft.l2FundTx ?? null, claim: fx.l2ClaimTx?.id ?? null, refund: ft.l2RefundTx?.id ?? null, fundRetries: ft.l2FundRetries ?? 0 },
-    consensusUnsafeGateWasActive: CONSENSUS_UNSAFE_GATE_ACTIVE,
+    writesWereBlocked: WRITES_BLOCKED,
   };
   shared.write('summary.json', summary);
   log('summary', JSON.stringify(summary, null, 2));
@@ -575,8 +588,8 @@ async function finish(done, outcome) {
 async function main() {
   checkGate();
   const terms = await setup();
-  if (terms === null && CONSENSUS_UNSAFE_GATE_ACTIVE) {
-    log('Exiting: set REAL_CROSSCHAIN_SUBMIT_ENV=1 once P1 and P2 are met to run write steps.');
+  if (terms === null && WRITES_BLOCKED) {
+    log('Exiting: read-only; nothing was submitted.');
     l1.xtmSeller.close(); l1.tariSeller.close();
     return;
   }

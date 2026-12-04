@@ -8,7 +8,7 @@
     "shadow-swap-bridge": "./launch-bridge.mjs"
   },
   "scripts": {
-    "test": "node --test 'test/*.test.mjs' 'test/*.unit.mjs'",
+    "test": "node --test test/companion.test.mjs test/esmeralda-htlc.unit.mjs test/esmeralda-agent.unit.mjs test/network-gate.unit.mjs && node bridge.test.mjs",
     "start": "node launch-bridge.mjs",
     "bridge:status": "node launch-bridge.mjs --status",
     "bridge:stop": "node launch-bridge.mjs --stop"

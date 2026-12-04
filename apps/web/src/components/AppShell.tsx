@@ -152,7 +152,7 @@ function WalletDetails({ open, onClose }: { open: boolean; onClose: () => void }
         <div className="spread">
           <span className="label">Real cross-chain submit</span>
           <Badge tone={realSubmit.enabled ? 'warn' : 'neutral'} title={realSubmit.reason}>
-            {realSubmit.enabled ? 'GATE OPEN' : 'GATED OFF'}
+            {realSubmit.enabled ? 'CONSENT SET' : 'GATED OFF'}
           </Badge>
         </div>
 

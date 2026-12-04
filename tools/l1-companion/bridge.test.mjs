@@ -20,7 +20,16 @@
 import http from 'node:http';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import os from 'node:os';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+// Isolation: the bridge keeps its token and audit log under the home directory. Point it at a throwaway one
+// before bridge.mjs is first imported, so no test touches a real home directory.
+const TEST_HOME = mkdtempSync(path.join(os.tmpdir(), 'bridge-test-home-'));
+process.env.HOME = TEST_HOME;
+process.env.USERPROFILE = TEST_HOME;
+process.on('exit', () => { try { rmSync(TEST_HOME, { recursive: true, force: true }); } catch {} });
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -787,26 +796,75 @@ const tests = [
     } finally { close(); }
   }),
 
-  test('G03: CONSENSUS_UNSAFE gate ALLOWS htlc/fund with REAL_CROSSCHAIN_SUBMIT_ENV set', async () => {
+  test('G03: operator consent does NOT unlock htlc fund/claim/refund on esmeralda (consent is not compatibility)', async () => {
     const { startBridge } = await import('./bridge.mjs');
     const c = createMockCompanion();
     const { port, token, close } = await startBridge({
-      companion: c,
-      network: 'esmeralda',
-      port: 18400 + Math.floor(Math.random() * 100),
-      tokenOverride: 'test-sec-g03',
+      companion: c, network: 'esmeralda', port: 18400 + Math.floor(Math.random() * 100), tokenOverride: 'test-sec-g03',
     });
     try {
-      process.env.REAL_CROSSCHAIN_SUBMIT_ENV = 'test';
-      const { status } = await call(port, '/htlc/fund', {
-        method: 'POST', token,
-        body: { recipientAddress: TEST_ADDRESS, amountMicroRaw: '5000000' },
-      });
-      assert.equal(status, 200);
-    } finally {
-      delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-      close();
+      for (const consent of ['1', '0', 'false', 'true', 'test']) {
+        process.env.REAL_CROSSCHAIN_SUBMIT_ENV = consent;
+        for (const [route, body] of [
+          ['/htlc/fund', { recipientAddress: TEST_ADDRESS, amountMicroRaw: '5000000' }],
+          ['/htlc/claim', { outputHashHex: TEST_OUTPUT_HASH, preimageHex: TEST_PREIMAGE }],
+          ['/htlc/refund', { outputHashHex: TEST_OUTPUT_HASH }],
+        ]) {
+          const r = await call(port, route, { method: 'POST', token, body });
+          assert.equal(r.status, 403, `${consent} ${route}`);
+          assert.equal(r.body.code, 'CONSENSUS_UNSAFE', `${consent} ${route}`);
+          assert.match(r.body.error ?? r.body.message ?? JSON.stringify(r.body), /lock admission/);
+        }
+      }
+      assert.equal(c.calls.filter((x) => /Swap|Refund/.test(x.method)).length, 0, 'the wallet was never asked to sign or send');
+    } finally { delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV; close(); }
+  }),
+
+  test('G03b: nextnet and stagenet are no longer consent-unlockable either', async () => {
+    const { startBridge } = await import('./bridge.mjs');
+    for (const network of ['nextnet', 'stagenet']) {
+      const c = createMockCompanion();
+      const { port, token, close } = await startBridge({ companion: c, network, port: 18400 + Math.floor(Math.random() * 100), tokenOverride: `test-sec-g03b-${network}` });
+      try {
+        process.env.REAL_CROSSCHAIN_SUBMIT_ENV = '1';
+        const r = await call(port, '/htlc/fund', { method: 'POST', token, body: { recipientAddress: TEST_ADDRESS, amountMicroRaw: '5000000' } });
+        assert.equal(r.status, 403, network);
+        assert.equal(r.body.code, 'CONSENSUS_UNSAFE', network);
+        assert.equal(c.calls.length === 0 || c.calls.every((x) => !/Swap|Refund/.test(x.method)), true, network);
+      } finally { delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV; close(); }
     }
+  }),
+
+  test('G03c: unknown or mistyped network names fail closed (previously they bypassed the gate)', async () => {
+    const { startBridge } = await import('./bridge.mjs');
+    for (const network of ['esmeralda ', 'Esmeralda', 'esmeraldaa', 'devnet', 'localnet2']) {
+      const c = createMockCompanion();
+      const { port, token, close } = await startBridge({ companion: c, network, port: 18400 + Math.floor(Math.random() * 100), tokenOverride: 'test-sec-g03c' });
+      try {
+        for (const consent of [undefined, '1']) {
+          if (consent === undefined) delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV; else process.env.REAL_CROSSCHAIN_SUBMIT_ENV = consent;
+          const r = await call(port, '/htlc/fund', { method: 'POST', token, body: { recipientAddress: TEST_ADDRESS, amountMicroRaw: '5000000' } });
+          assert.equal(r.status, 403, `${JSON.stringify(network)} consent=${consent}`);
+          assert.equal(r.body.code, 'UNKNOWN_NETWORK', JSON.stringify(network));
+        }
+        assert.equal(c.calls.filter((x) => /Swap|Refund/.test(x.method)).length, 0, 'the wallet was never called');
+      } finally { delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV; close(); }
+    }
+  }),
+
+  test('G03d: GET /capabilities on esmeralda reports no amount-promising wallet release recorded', async () => {
+    const { startBridge } = await import('./bridge.mjs');
+    const c = createMockCompanion();
+    c.probeHtlcCapabilities = async () => ({
+      version: '6.3.0-pre.6', networkByte: 0x26,
+      methods: { SendShaAtomicSwapTransaction: 'allowed', ClaimShaAtomicSwapTransaction: 'allowed', ClaimHtlcRefundTransaction: 'allowed' },
+    });
+    const { port, token, close } = await startBridge({ companion: c, network: 'esmeralda', port: 18400 + Math.floor(Math.random() * 90), tokenOverride: 'test-g03d' });
+    try {
+      const { status, body } = await call(port, '/capabilities', { method: 'GET', token });
+      assert.equal(status, 200);
+      assert.equal(body.verdicts.xtmSeller.ok, false, 'a stock wallet cannot be the xtmSeller on esmeralda');
+    } finally { close(); }
   }),
 
   test('G04: Amount ceiling rejects htlc/fund above max', async () => {

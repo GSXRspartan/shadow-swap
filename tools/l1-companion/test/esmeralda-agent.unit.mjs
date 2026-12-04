@@ -1,61 +1,62 @@
 /**
- * P3 regression tests — esmeralda-agent gate, HTLC registry, and preflight binary check.
- *
- * Run: node tools/l1-companion/test/esmeralda-agent.unit.mjs
- *
- * Does NOT require a live wallet, indexer, or Ootle binary.
+ * Esmeralda agent regression tests: fail-closed gate (real agent run as an isolated subprocess), HTLC registry (R9),
+ * and pins on the Ootle binary's source. No live wallet, indexer or Ootle binary is used or contacted.
  */
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, chmodSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const AGENT = path.join(HERE, '..', 'esmeralda-agent.mjs');
 const { createHtlcRegistry } = await import('../htlc-registry.mjs');
 
 // Isolated temp directory for each test run
-const TEST_ROOT = path.join(os.tmpdir(), `esmeralda-agent-unit-${Date.now()}`);
-mkdirSync(TEST_ROOT, { recursive: true });
+const TEST_ROOT = mkdtempSync(path.join(os.tmpdir(), 'esmeralda-agent-unit-'));
 
-// ─── CONSENSUS_UNSAFE gate ────────────────────────────────────────────────────
+// ─── write gate: the real agent, isolated ─────────────────────────────────────
+// The stub OOTLE_TOOL records every invocation. The agent is pointed at unreachable loopback endpoints, an empty
+// HOME and a temp run dir, so a regression that lets it act would show up as a stub invocation or persisted swap
+// state, never as a request to a public network.
 
-test('gate: REAL_CROSSCHAIN_SUBMIT_ENV unset → gate is active', () => {
-  const saved = process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-  delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-  const gate = !String(process.env.REAL_CROSSCHAIN_SUBMIT_ENV || '').trim();
-  assert.ok(gate, 'gate must be active when REAL_CROSSCHAIN_SUBMIT_ENV is not set');
-  if (saved !== undefined) process.env.REAL_CROSSCHAIN_SUBMIT_ENV = saved;
-});
+function runAgent(extraEnv) {
+  const dir = mkdtempSync(path.join(TEST_ROOT, 'agent-'));
+  const marker = path.join(dir, 'tool-invoked');
+  const stub = path.join(dir, 'ootle-stub.sh');
+  writeFileSync(stub, `#!/bin/sh\necho "$@" >> "${marker}"\nexit 1\n`);
+  chmodSync(stub, 0o755);
+  const runDir = path.join(dir, 'run');
+  const home = path.join(dir, 'home');
+  mkdirSync(home);
+  const r = spawnSync(process.execPath, [AGENT, runDir, '--wallet-grpc', '127.0.0.1:1', '--indexer', 'http://127.0.0.1:1'], {
+    env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, OOTLE_TOOL: stub, ...extraEnv },
+    encoding: 'utf8', timeout: 30_000,
+  });
+  const files = existsSync(runDir) ? readdirSync(runDir, { recursive: true }).map(String) : [];
+  return { r, out: `${r.stdout}${r.stderr}`, toolInvoked: existsSync(marker), files };
+}
 
-test('gate: REAL_CROSSCHAIN_SUBMIT_ENV=1 → gate is NOT active', () => {
-  const saved = process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-  process.env.REAL_CROSSCHAIN_SUBMIT_ENV = '1';
-  const gate = !String(process.env.REAL_CROSSCHAIN_SUBMIT_ENV || '').trim();
-  assert.ok(!gate, 'gate must be inactive when REAL_CROSSCHAIN_SUBMIT_ENV=1');
-  if (saved !== undefined) process.env.REAL_CROSSCHAIN_SUBMIT_ENV = saved;
-  else delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-});
+const skipWin = process.platform === 'win32' ? { skip: 'shell stub is POSIX-only' } : {};
 
-test('gate: REAL_CROSSCHAIN_SUBMIT_ENV=" " (whitespace only) → gate is active', () => {
-  const saved = process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-  process.env.REAL_CROSSCHAIN_SUBMIT_ENV = '   ';
-  const gate = !String(process.env.REAL_CROSSCHAIN_SUBMIT_ENV || '').trim();
-  assert.ok(gate, 'whitespace-only value must keep the gate active');
-  if (saved !== undefined) process.env.REAL_CROSSCHAIN_SUBMIT_ENV = saved;
-  else delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-});
+for (const consent of [undefined, '', '0', 'false', 'true', '1']) {
+  test(`gate: esmeralda agent stays read-only with REAL_CROSSCHAIN_SUBMIT_ENV=${JSON.stringify(consent)} (P1/P2 unrecorded)`, skipWin, () => {
+    const { r, out, toolInvoked, files } = runAgent(consent === undefined ? {} : { REAL_CROSSCHAIN_SUBMIT_ENV: consent });
+    assert.equal(r.status, 0, out);
+    assert.match(out, /WRITES BLOCKED/);
+    assert.match(out, /CONSENSUS_UNSAFE/);
+    assert.match(out, /WALLET_AMOUNT_PROMISE_UNAVAILABLE/);
+    assert.match(out, /Exiting: read-only; nothing was submitted/);
+    assert.equal(toolInvoked, false, 'the Ootle tool must never be invoked');
+    assert.equal(files.some((f) => /terms\.json|secrets\.json|record\.json/.test(f)), false, `no swap state may be created: ${files}`);
+    if (consent === '1') assert.match(out, /operator consent does not replace protocol compatibility/);
+  });
+}
 
-test('gate: REAL_CROSSCHAIN_SUBMIT_ENV=0 → gate is NOT active (non-empty string)', () => {
-  const saved = process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-  process.env.REAL_CROSSCHAIN_SUBMIT_ENV = '0';
-  const gate = !String(process.env.REAL_CROSSCHAIN_SUBMIT_ENV || '').trim();
-  assert.ok(!gate, 'any non-empty, non-whitespace string lifts the gate');
-  if (saved !== undefined) process.env.REAL_CROSSCHAIN_SUBMIT_ENV = saved;
-  else delete process.env.REAL_CROSSCHAIN_SUBMIT_ENV;
-});
+// ─── HTLC registry (R9) ──────────────────────────────────────────────────────
 
 // ─── HTLC registry (R9) ──────────────────────────────────────────────────────
 
@@ -120,42 +121,21 @@ test('R9: registry file is 0o600 (owner-read-write only)', async () => {
   assert.strictEqual(mode & 0o777, 0o600, 'registry file must be 0o600');
 });
 
-// ─── verify-claim removal: equivalent functionality ──────────────────────────
+// ─── pins on the Ootle binary's source (profile sha256-stock-htlc) ──────────────────────────────────────────
 
-test('verify-claim removed: read-witness provides equivalent preimage extraction', () => {
-  // sha256-stock-htlc has no pre-signing step; the xtmSeller reveals the preimage
-  // by broadcasting BROADCAST_L2_CLAIM. The tariSeller reads it via find-spend +
-  // read-witness. This test documents that the removal is intentional and that
-  // equivalent verification remains available through the step interface.
-  //
-  // The esmeralda binary exposes: escrow-state (indexer proof), escrow-observe
-  // (authorization check), find-spend (find the spending tx), read-witness
-  // (extract preimage from the spend). These compose to full settlement verification.
-  const stepInterface = [
-    'new-key', 'new-wallet', 'epoch', 'spec', 'fund', 'claim-sha', 'refund',
-    'escrow-observe', 'escrow-state', 'find-spend', 'read-witness',
-  ];
-  const hasVerification = stepInterface.includes('read-witness') && stepInterface.includes('escrow-state');
-  assert.ok(hasVerification, 'read-witness and escrow-state must remain in the step interface as verify-claim equivalents');
-  assert.ok(!stepInterface.includes('verify-claim'), 'verify-claim (pre-sign path) must not be in sha256-stock-htlc binary');
+const RS = readFileSync(path.join(HERE, '..', '..', 'ootle-submarine', 'src', 'bin', 'esmeralda.rs'), 'utf8');
+
+test('binary: network is hardcoded to Esmeralda', () => {
+  assert.match(RS, /const NETWORK: Network = Network::Esmeralda;/);
 });
 
-// ─── faucet assumption documentation test ────────────────────────────────────
+test('binary: verify-claim (PTLC pre-sign path) is absent; settlement verification steps remain', () => {
+  assert.doesNotMatch(RS, /"verify-claim"/);
+  for (const step of ['"find-spend"', '"escrow-state"', '"read-witness"']) assert.ok(RS.includes(step), step);
+});
 
-test('faucet: fund step uses genesis faucet — operational on Esmeralda is an on-machine precondition', () => {
-  // The esmeralda binary's fund step calls IFaucet::take_faucet_funds() (the
-  // genesis builtin faucet at XTR_FAUCET_COMPONENT_ADDRESS). This is correct for
-  // testnet qualification. However, whether the Esmeralda faucet is actually
-  // operational with available funds cannot be verified from this cloud environment.
-  //
-  // Before running qualification runs:
-  // 1. Confirm the Esmeralda faucet component is live and funded.
-  // 2. The calling wallet must have been initialized on Esmeralda (account exists).
-  // 3. If the faucet is depleted, obtain test TARI from an alternative source first.
-  //
-  // This test exists as a documentation pin — if it fails, the assumption was removed.
-  const fundStepUsesGenesisFaucet = true; // see tools/ootle-submarine/src/bin/esmeralda.rs fund()
-  assert.ok(fundStepUsesGenesisFaucet, 'fund step must use genesis faucet (IFaucet::take_faucet_funds)');
+test('binary: fund step uses the genesis faucet (its availability on Esmeralda is an on-machine precondition)', () => {
+  assert.match(RS, /\.take_faucet_funds\(\)/);
 });
 
 // ─── cleanup ─────────────────────────────────────────────────────────────────

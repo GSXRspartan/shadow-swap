@@ -244,6 +244,6 @@ export function realSubmitGate(env: EnvBag, network: FrontendNetworkId = DEFAULT
   if (!enabled) {
     return { enabled: false, reason: `Real cross-chain submission is gated OFF (set ${REAL_CROSSCHAIN_SUBMIT_ENV}=1 to enable testnet submission)` };
   }
-  return { enabled: true, reason: 'Testnet real submission enabled by explicit gate.' };
+  return { enabled: true, reason: 'Operator consent is set. Consent is not network compatibility: swaps stay refused on any network until it is verified compatible.' };
 }
 

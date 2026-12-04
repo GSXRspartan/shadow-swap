@@ -14,8 +14,11 @@
  *     /register-extension), falling back to any chrome-extension:// origin
  *     until an ID is registered.
  *   - HTLC fund/claim/refund on mainnet are ALWAYS refused (MAINNET_REFUSED); no
- *     setting or environment variable lifts it. On esmeralda/nextnet/stagenet they
- *     are blocked unless REAL_CROSSCHAIN_SUBMIT_ENV is set (CONSENSUS_UNSAFE gate).
+ *     setting or environment variable lifts it. On every other network except the
+ *     isolated localtest/localnet they need BOTH recorded protocol compatibility
+ *     (network-gate.mjs: P1 lock admission, P2 amount-promising wallet) AND
+ *     REAL_CROSSCHAIN_SUBMIT_ENV=1. Consent never substitutes for compatibility;
+ *     unknown network names are refused.
  *   - Fund amounts above MAX_AMOUNT_MICRO are rejected.
  *   - All HTLC mutations are appended to ~/.shadow-swap-bridge/audit.log.
  *   - Only the HTLC-specific subset of wallet gRPC methods is reachable.
@@ -61,18 +64,13 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createCompanion } from './companion.mjs';
+import { authorizeNetworkWrites, NETWORK_COMPATIBILITY, OPERATOR_CONSENT_ENV } from './network-gate.mjs';
 
 const submarine = createRequire(import.meta.url)('../../packages/protocol-client/dist/submarine/index.js');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BRIDGE_VERSION = '1.1.0';
 
-// Networks on which HTLC mutations require REAL_CROSSCHAIN_SUBMIT_ENV.
-const CONSENSUS_UNSAFE_NETWORKS = new Set(['esmeralda', 'mainnet', 'nextnet', 'stagenet']);
-
-function isRealSubmitEnabled() {
-  return String(process.env.REAL_CROSSCHAIN_SUBMIT_ENV || '').length > 0;
-}
 
 // ---- configuration ----------------------------------------------------------
 
@@ -196,21 +194,21 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
     return true;
   }
 
-  function guardConsensusUnsafe(res, operation) {
-    // Review finding R12: mainnet was in the env-gated set, so one environment variable could unlock it. Mainnet is
-    // refused unconditionally: this build never offers cross-layer transactions there.
-    if (network === 'mainnet') {
-      err(res, 403, 'MAINNET_REFUSED', `${operation} on mainnet is refused by this build. No setting lifts it.`);
-      return false;
+  // HTLC mutations need verified protocol compatibility (network + wallet, see network-gate.mjs) AND operator
+  // consent. Consent never substitutes for compatibility; unknown networks and mainnet are refused.
+  async function guardNetworkWrites(res, operation) {
+    let auth = authorizeNetworkWrites({ network, env: process.env });
+    const onlyWalletUnverified = auth.blockers.length > 0 && auth.blockers.every((b) => b.code === 'WALLET_VERSION_UNVERIFIED');
+    if (onlyWalletUnverified) {
+      let walletVersions = [];
+      try { walletVersions = [(await companion.probeHtlcCapabilities()).version]; } catch { /* unreadable wallet: stays unverified */ }
+      auth = authorizeNetworkWrites({ network, env: process.env, walletVersions });
     }
-    if (CONSENSUS_UNSAFE_NETWORKS.has(network) && !isRealSubmitEnabled()) {
-      err(res, 403, 'CONSENSUS_UNSAFE',
-        `${operation} on network "${network}" requires REAL_CROSSCHAIN_SUBMIT_ENV to be set. ` +
-        `This gate prevents accidental HTLC transactions on live networks. ` +
-        `Set the environment variable only for intentional cross-chain testing.`);
-      return false;
-    }
-    return true;
+    if (auth.allowed) return true;
+    const first = auth.blockers[0];
+    const status = first.code === 'MAINNET_REFUSED' ? 'MAINNET_REFUSED' : first.code === 'OPERATOR_CONSENT_REQUIRED' ? 'OPERATOR_CONSENT_REQUIRED' : first.code === 'UNKNOWN_NETWORK' ? 'UNKNOWN_NETWORK' : 'CONSENSUS_UNSAFE';
+    err(res, 403, status, `${operation} on network "${network}" is refused: ${auth.blockers.map((b) => b.reason).join('; ')}.`);
+    return false;
   }
 
   async function handle(req, res) {
@@ -263,7 +261,7 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
         const probe = await companion.probeHtlcCapabilities();
         const minotariNetwork = network === 'localtest' ? 'localnet' : network;
         const known = Object.prototype.hasOwnProperty.call(submarine.MINOTARI_NETWORK_BYTES, minotariNetwork);
-        const policy = { network: minotariNetwork, amountPromisingVersions: [] };
+        const policy = { network: minotariNetwork, amountPromisingVersions: [...(NETWORK_COMPATIBILITY[network]?.amountPromisingWalletVersions ?? [])] };
         json(res, 200, {
           network,
           probe,
@@ -287,7 +285,7 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
       }
 
       if (req.method === 'POST' && url === '/htlc/fund') {
-        if (!guardConsensusUnsafe(res, 'HTLC funding')) return;
+        if (!(await guardNetworkWrites(res, 'HTLC funding'))) return;
         const body = await readBody(req);
         const { recipientAddress, amountMicroRaw, feePerGramRaw } = body;
         if (!recipientAddress || !amountMicroRaw) {
@@ -320,7 +318,7 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
       }
 
       if (req.method === 'POST' && url === '/htlc/claim') {
-        if (!guardConsensusUnsafe(res, 'HTLC claim')) return;
+        if (!(await guardNetworkWrites(res, 'HTLC claim'))) return;
         const body = await readBody(req);
         const { outputHashHex, preimageHex, feePerGramRaw } = body;
         if (!outputHashHex || !preimageHex) {
@@ -337,7 +335,7 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
       }
 
       if (req.method === 'POST' && url === '/htlc/refund') {
-        if (!guardConsensusUnsafe(res, 'HTLC refund')) return;
+        if (!(await guardNetworkWrites(res, 'HTLC refund'))) return;
         const body = await readBody(req);
         const { outputHashHex, feePerGramRaw } = body;
         if (!outputHashHex) {
@@ -434,9 +432,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   console.log(`Audit log: ${auditLogPath}`);
   console.log(`\nBridge token (copy into extension settings):\n  ${token}\n`);
 
-  if (CONSENSUS_UNSAFE_NETWORKS.has(opts.network ?? 'localtest') && !isRealSubmitEnabled()) {
-    console.warn(`WARNING: Network "${opts.network}" requires REAL_CROSSCHAIN_SUBMIT_ENV to be set.`);
-    console.warn(`         HTLC fund/claim/refund will be BLOCKED until it is set.\n`);
+  {
+    const a = authorizeNetworkWrites({ network: opts.network ?? 'localtest', env: process.env });
+    if (!a.allowed) {
+      console.warn(`WARNING: HTLC fund/claim/refund are BLOCKED on "${opts.network ?? 'localtest'}":`);
+      for (const b of a.blockers) console.warn(`  - ${b.code}: ${b.reason}`);
+      if (a.consent && !a.compatible) console.warn(`  ${OPERATOR_CONSENT_ENV} is set, but operator consent does not replace protocol compatibility.`);
+      console.warn('');
+    }
   }
 
   console.log('Press Ctrl+C to stop.\n');
