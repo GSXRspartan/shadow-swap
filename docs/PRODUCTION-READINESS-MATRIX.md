@@ -58,18 +58,21 @@ This document is updated at the end of each development session that changes rea
 | Esmeralda E1–E6 (sha256-stock-htlc) | ⛔ BLOCKED | Requires P1 + P2; agent (P3) is ready |
 | Mainnet qualification | ⛔ BLOCKED | Permanently blocked until reviewed code change lifts `MAINNET_REFUSED` |
 
-## 5. Test suite status (2026-12-03)
+## 5. Test suite status (2026-12-04)
+
+Automated validation only. None of this is live-network compatibility or settlement qualification.
 
 | Suite | Count | Result |
 |---|---|---|
-| `protocol-client` | 589 | ✅ PASS |
-| `wallet-adapter` | 33 | ✅ PASS |
-| `engine` | 96 | ✅ PASS |
-| `web` (Vite/Vitest) | 561 | ✅ PASS |
-| `l1-companion` unit | 6 | ✅ PASS |
-| `esmeralda-htlc` unit | 102 | ✅ PASS |
-| `esmeralda-agent` unit (P3) | 13 | ✅ PASS |
-| `ootle-submarine` Rust lib | 0 | ✅ PASS (WASM toolchain installed; library has no inline unit tests; correct) |
+| `packages/protocol-client` | 589 | ✅ PASS |
+| `packages/wallet-adapter` | 33 | ✅ PASS |
+| `apps/web` | 744 | ✅ PASS |
+| `tools/live-executor` | 13 | ✅ PASS |
+| `tools/l1-companion` (node:test: companion, HTLC unit, agent, network gate, readiness) | 160 | ✅ PASS |
+| `tools/l1-companion` bridge | 49 | ✅ PASS |
+| **Total run here** | **1,588** | ✅ PASS |
+| `tools/market-indexer` | 1 file | Not runnable in a clean checkout: needs its own dependency install (`@tari-project/ootle-wasm-bor`); not part of this total |
+| `ootle-submarine` Rust lib | 0 | Library has no inline unit tests |
 
 ## 6. What must happen before an Esmeralda swap
 
