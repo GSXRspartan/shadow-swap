@@ -126,6 +126,19 @@ export function createCompanion({ walletAddress = '127.0.0.1:18143', baseNodeAdd
       if (!Number.isSafeInteger(h) || h <= 0) throw new Error('the base node reported no tip height');
       return h;
     },
+    /** Read-only base node identity for diagnostics: tip, sync state, version and network byte (null where not served). */
+    async baseNodeInfo() {
+      const tip = await unary(node, 'GetTipInfo', {});
+      const height = Number(tip?.metadata?.best_block_height ?? NaN);
+      const out = { tipHeight: Number.isSafeInteger(height) && height > 0 ? height : null, synced: tip?.initial_sync_achieved === true, version: null, networkByte: null };
+      try {
+        const v = await unary(node, 'GetVersion', {}, 15_000);
+        out.version = v?.version ? String(v.version) : null;
+        const n = Number(v?.network);
+        out.networkByte = Number.isInteger(n) ? n : null;
+      } catch { /* an older node without GetVersion: version and network stay unverified */ }
+      return out;
+    },
     async ownTransaction(txId) {
       const r = await unary(wallet, 'GetTransactionInfo', { transaction_ids: [String(txId)] });
       return r?.transactions?.[0];
