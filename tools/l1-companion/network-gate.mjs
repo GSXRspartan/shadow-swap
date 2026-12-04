@@ -96,3 +96,18 @@ export function createNetworkGate(table) {
 }
 
 export const { assessProtocolCompatibility, authorizeNetworkWrites } = createNetworkGate(NETWORK_COMPATIBILITY);
+
+/**
+ * authorizeNetworkWrites, plus one live read: when the only thing missing is the wallet version, ask the wallet
+ * (`probeVersion`) and decide again. An unreadable wallet leaves the version unverified, which refuses.
+ * `authorize` exists so tests can substitute the decision for a fake wallet; production callers never pass it.
+ */
+export async function authorizeWithWalletProbe({ network, env, probeVersion, authorize = authorizeNetworkWrites }) {
+  let r = authorize({ network, env });
+  if (r.blockers.length > 0 && r.blockers.every((b) => b.code === 'WALLET_VERSION_UNVERIFIED')) {
+    let walletVersions = [];
+    try { walletVersions = [await probeVersion()]; } catch { /* unreadable wallet: stays unverified */ }
+    r = authorize({ network, env, walletVersions });
+  }
+  return r;
+}

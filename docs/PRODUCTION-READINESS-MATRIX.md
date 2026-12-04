@@ -36,7 +36,7 @@ This document is updated at the end of each development session that changes rea
 
 | Gate | Status | Condition to lift |
 |---|---|---|
-| `CONSENSUS_UNSAFE` — blocks public networks | ✅ DONE (gate active) | Lifted only when Esmeralda enforces lock admission (P1) |
+| Compatibility gate (`network-gate.mjs`; app: `CONSENSUS_UNSAFE`) — blocks public networks | ✅ DONE (gate active) | A recorded fact, changed only by reviewed code: P1 (lock admission) and P2 (amount-promising wallet release). Operator consent (`REAL_CROSSCHAIN_SUBMIT_ENV=1`) is additionally required and never substitutes |
 | `MAINNET_REFUSED` — blocks mainnet | ✅ DONE (permanent) | Cannot be lifted by any configuration; requires reviewed code change |
 | Amount promise check | ✅ DONE | tariSeller refuses to fund if HTLC does not prove its amount |
 | Wallet capability detection | ✅ DONE | `assessL1WalletCapability`; refusal before any funding |
@@ -78,9 +78,9 @@ Exactly these, in order:
 1. **P1**: Coordinated disclosure of the stealth input lock-admission fix; Esmeralda activates it.
 2. **P2**: HTLC amount promise merged and released in a new Minotari console wallet version; that version is added to `amountPromisingVersions` by a reviewed code change.
 3. The ootle-submarine-esmeralda binary is rebuilt against the validator version Esmeralda runs (verify pinned revision matches; re-pin if needed).
-4. `submarine-preflight.mjs --network esmeralda` passes for both roles on the operator's machine.
+4. `submarine-preflight.mjs --network esmeralda` exits 0 on the operator's machine (local setup ready AND network recorded compatible; today it exits 3).
 5. Supervised E1–E6 runs at minimal value with prompt-only approval; evidence filed in `docs/acceptance/`.
-6. `CONSENSUS_UNSAFE` removed from the app's gate list for `esmeralda` by a reviewed code change (not by configuration).
+6. P1 and P2 recorded for `esmeralda` in `network-gate.mjs` and the app's deployment record by one reviewed code change (not by configuration or environment).
 
 ## 7. What must happen before mainnet
 

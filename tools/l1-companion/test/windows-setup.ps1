@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Shadow Swap — Windows local test handoff for Esmeralda L1 HTLC qualification.
+    Shadow Swap - Windows local test handoff for Esmeralda L1 HTLC qualification.
 
 .DESCRIPTION
     Sets up a dedicated Esmeralda testnet wallet (completely separate from any existing
@@ -12,18 +12,19 @@
     is for disposable Esmeralda tXTM only. Never put real XTM in this wallet.
 
     Steps:
-      1. GitClone        — clone or update the shadow-swap repository
-      2. InstallNode     — verify Node.js >= v20 is available
-      3. InstallDeps     — npm install pinned dependencies
-      4. GetMinotariBinaries — guide to downloading Minotari binaries from GitHub releases
-      5. CreateTestWallet    — create a fresh Esmeralda-only test wallet with separate data dir
-      6. StartWalletAndNode  — start minotari_console_wallet + minotari_node with loopback gRPC
-      7. VerifyPrerequisites — verify versions, network identity, and sync status
-      8. RunPreflight        — dry-run to verify wallet connectivity and show faucet address
-      9. FundFaucet          — instructions to fund the test wallet from the faucet
-     10. RunClaimTest        — submit --test=claim (T01–T07)
-     11. RunErrorTest        — submit --test=errors (T08–T11)
-     12. RunRefundResume     — resume refund test after timelock expires (~24 h)
+      1. GitClone        - clone or update the shadow-swap repository
+      2. InstallNode     - verify Node.js >= v20 is available
+      3. InstallDeps     - pnpm install (frozen lockfile), build protocol-client, npm ci in tools\l1-companion
+      4. GetMinotariBinaries - guide to downloading Minotari binaries from GitHub releases
+      5. CreateTestWallet    - write node and wallet config.toml (loopback gRPC, HTLC methods allowed) in a separate data dir
+      6. StartWalletAndNode  - print the commands that start minotari_node + minotari_console_wallet (first wallet start creates the wallet)
+      7. VerifyPrerequisites - verify versions, network identity, and sync status
+      7b. Readiness          - read-only diagnostics (submarine-preflight.mjs): versions, networks, capabilities, prerequisites
+     8. RunPreflight        - dry-run to verify wallet connectivity and show faucet address
+      9. FundFaucet          - instructions to fund the test wallet from the faucet
+     10. RunClaimTest        - submit --test=claim (T01-T07)
+     11. RunErrorTest        - submit --test=errors (T08-T11)
+     12. RunRefundResume     - resume refund test after timelock expires (~24 h)
 
 .PARAMETER DryRun
     Print commands without executing them. Useful for reviewing what will happen.
@@ -47,13 +48,17 @@
 
 .NOTES
     Repository: https://github.com/GSXRspartan/shadow-swap
-    Branch:     claude/shadow-swap-production-ic95d9
+    Branch:     -Branch parameter (default: the ccr-7ed06a34-40syzz development branch)
     Faucet:     https://testnet-faucet.supportxtm.com/
     Node.js:    https://nodejs.org/ (minimum v20)
     Minotari:   https://github.com/tari-project/tari/releases
 #>
 
-# IMPORTANT — CLI FLAG NOTICE (D1)
+# SCOPE: this script is the WINDOWS-NATIVE workflow for the L1-only HTLC qualification (esmeralda-htlc.mjs). It does not
+# run the cross-layer agent: that needs the Linux ootle-submarine-esmeralda binary and a wallet on the same loopback, so
+# it runs entirely inside WSL2 (see docs/TESTNET-OPERATOR-HANDOFF.md). Do not point a WSL process at a Windows wallet.
+#
+# IMPORTANT - CLI FLAG NOTICE (D1)
 # The flag names and default values used in this script were verified against
 # a specific release of the Minotari suite. Flag names and paths can change
 # between releases. Before running, verify every flag below with:
@@ -70,6 +75,8 @@ param(
     [string]$Phase            = 'all',
     [string]$MinotariBinPath  = "$env:USERPROFILE\.shadow-swap-test-wallet\bin",
     [string]$RepoDir          = "$env:USERPROFILE\shadow-swap",
+    # Branch to clone/update. Not main: this is the development branch the handoff was written against.
+    [string]$Branch           = 'ccr-7ed06a34-40syzz',
     [string]$WalletDataDir    = "$env:USERPROFILE\.shadow-swap-test-wallet",
     # D8: Use an alternate drive (e.g. 'D:') for large wallet/node data storage.
     [string]$DataDrive        = '',
@@ -98,7 +105,7 @@ $ErrorActionPreference = 'Stop'
 
 $WalletGrpc   = '127.0.0.1:18143'
 $BaseNodeGrpc = '127.0.0.1:18142'
-$RepoBranch   = 'ccr-7ed06a34-40syzz'
+$RepoBranch   = $Branch
 $RepoUrl      = 'https://github.com/GSXRspartan/shadow-swap.git'
 $FaucetUrl    = 'https://testnet-faucet.supportxtm.com/'
 $TestScript   = 'tools\l1-companion\test\esmeralda-htlc.mjs'
@@ -133,7 +140,7 @@ function Assert-NodeVersion {
     Write-Host "  Node.js: $nodeVer" -ForegroundColor Green
 }
 
-# D5: Assert-ExitCode — call after every external command that must succeed.
+# D5: Assert-ExitCode - call after every external command that must succeed.
 function Assert-ExitCode {
     param([string]$Label)
     if ($LASTEXITCODE -ne 0) {
@@ -141,7 +148,7 @@ function Assert-ExitCode {
     }
 }
 
-# Test-BinaryFlag — verify a flag appears in a binary's --help output.
+# Test-BinaryFlag - verify a flag appears in a binary's --help output.
 # Usage: Test-BinaryFlag -Exe "minotari_node.exe" -Flag "--grpc-enabled"
 function Test-BinaryFlag {
     param(
@@ -162,7 +169,7 @@ function Test-BinaryFlag {
     }
 }
 
-# Step-VerifyChecksums — display SHA256 of each binary and prompt for out-of-band verification.
+# Step-VerifyChecksums - display SHA256 of each binary and prompt for out-of-band verification.
 function Step-VerifyChecksums {
     Write-Step "4b. VERIFY BINARY CHECKSUMS"
     Write-Host ""
@@ -195,7 +202,7 @@ function Step-VerifyChecksums {
     Write-Host ""
 }
 
-# ─── Step 1: Git clone / update ───────────────────────────────────────────────
+# --- Step 1: Git clone / update -----------------------------------------------
 
 function Step-GitClone {
     Write-Step "1. CLONE / UPDATE REPOSITORY"
@@ -221,7 +228,7 @@ function Step-GitClone {
     Write-Host "  Repository ready at: $RepoDir" -ForegroundColor Green
 }
 
-# ─── Step 2: Verify Node.js ───────────────────────────────────────────────────
+# --- Step 2: Verify Node.js ---------------------------------------------------
 
 function Step-InstallNode {
     Write-Step "2. VERIFY NODE.JS"
@@ -230,19 +237,41 @@ function Step-InstallNode {
     else { Write-Host "  [DRY-RUN] Would check: node --version (requires v20+)" -ForegroundColor DarkGray }
 }
 
-# ─── Step 3: Install dependencies ────────────────────────────────────────────
+# --- Step 3: Install dependencies --------------------------------------------
 
 function Step-InstallDeps {
-    Write-Step "3. INSTALL DEPENDENCIES"
-    Write-Host "  Installing pinned npm dependencies (this may take a few minutes)..."
-    Invoke-Step "npm install in $RepoDir" {
-        Push-Location $RepoDir
-        try { npm install; Assert-ExitCode 'npm install' } finally { Pop-Location }
+    Write-Step "3. INSTALL DEPENDENCIES AND BUILD"
+    Write-Host "  The repository is a pnpm 9 workspace; the companion has its own package.json and imports"
+    Write-Host "  packages\protocol-client\dist, which must be built first."
+    Invoke-Step "Install pnpm 9 if missing (corepack, else npm -g)" {
+        if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
+            try {
+                corepack enable
+                corepack prepare pnpm@9.15.9 --activate
+            } catch {
+                Write-Host "  corepack unavailable ($($_.Exception.Message)); installing pnpm with npm" -ForegroundColor Yellow
+                npm install --global pnpm@9.15.9
+                Assert-ExitCode 'npm install --global pnpm'
+            }
+        }
+        pnpm --version
     }
-    Write-Host "  Dependencies installed." -ForegroundColor Green
+    Invoke-Step "pnpm install --frozen-lockfile in $RepoDir" {
+        Push-Location $RepoDir
+        try { pnpm install --frozen-lockfile; Assert-ExitCode 'pnpm install' } finally { Pop-Location }
+    }
+    Invoke-Step "Build protocol-client (the companion imports its dist)" {
+        Push-Location $RepoDir
+        try { pnpm --filter '@tari-ootle/protocol-client' run build; Assert-ExitCode 'pnpm build protocol-client' } finally { Pop-Location }
+    }
+    Invoke-Step "npm ci in tools\l1-companion" {
+        Push-Location (Join-Path $RepoDir 'tools\l1-companion')
+        try { npm ci --no-audit --no-fund; Assert-ExitCode 'npm ci (l1-companion)' } finally { Pop-Location }
+    }
+    Write-Host "  Dependencies installed and protocol-client built." -ForegroundColor Green
 }
 
-# ─── Step 4: Get Minotari binaries ────────────────────────────────────────────
+# --- Step 4: Get Minotari binaries --------------------------------------------
 
 function Step-GetMinotariBinaries {
     Write-Step "4. MINOTARI BINARIES"
@@ -253,7 +282,7 @@ function Step-GetMinotariBinaries {
     Write-Host "  1. Open in your browser: https://github.com/tari-project/tari/releases"
     if ($MinotariReleaseTag -ne '') {
         Write-Host "  2. Download release tag: $MinotariReleaseTag" -ForegroundColor Cyan
-        Write-Host "     (Verify this tag is still current — check the releases page above.)"
+        Write-Host "     (Verify this tag is still current - check the releases page above.)"
     } else {
         Write-Host "  2. Find the latest release for 'esmeralda' network (pre-release tag)"
         Write-Host "     TIP: Pass -MinotariReleaseTag 'v1.x.y-esmeralda.z' to pin a specific release."
@@ -275,9 +304,8 @@ function Step-GetMinotariBinaries {
             Write-Host "  minotari_console_wallet.exe: $v" -ForegroundColor Green
             # Verify critical flags are present in this release
             Test-BinaryFlag -Exe $walletExe -Flag "--network"
-            Test-BinaryFlag -Exe $walletExe -Flag "--grpc-enabled"
-            Test-BinaryFlag -Exe $walletExe -Flag "--grpc-port"
-            Test-BinaryFlag -Exe $walletExe -Flag "--non-interactive-mode"
+            Test-BinaryFlag -Exe $walletExe -Flag "--base-path"
+            Test-BinaryFlag -Exe $walletExe -Flag "--config"
         } else {
             Write-Host "  minotari_console_wallet.exe: NOT FOUND at $walletExe" -ForegroundColor Red
             Write-Host "  Please download from https://github.com/tari-project/tari/releases" -ForegroundColor Red
@@ -287,128 +315,138 @@ function Step-GetMinotariBinaries {
             Write-Host "  minotari_node.exe: $v" -ForegroundColor Green
             # Verify critical flags are present in this release
             Test-BinaryFlag -Exe $nodeExe -Flag "--network"
-            Test-BinaryFlag -Exe $nodeExe -Flag "--grpc-enabled"
-            Test-BinaryFlag -Exe $nodeExe -Flag "--grpc-port"
-            Test-BinaryFlag -Exe $nodeExe -Flag "--data-dir"
+            Test-BinaryFlag -Exe $nodeExe -Flag "--base-path"
+            Test-BinaryFlag -Exe $nodeExe -Flag "--config"
+            Test-BinaryFlag -Exe $nodeExe -Flag "--non-interactive-mode"
         } else {
             Write-Host "  minotari_node.exe: NOT FOUND at $nodeExe" -ForegroundColor Red
         }
     } else {
         Write-Host "  [DRY-RUN] Would check for binaries at $MinotariBinPath" -ForegroundColor DarkGray
-        Write-Host "  [DRY-RUN] Would verify flags: --network, --grpc-enabled, --grpc-port, --non-interactive-mode (wallet)" -ForegroundColor DarkGray
-        Write-Host "  [DRY-RUN] Would verify flags: --network, --grpc-enabled, --grpc-port, --data-dir (node)" -ForegroundColor DarkGray
+        Write-Host "  [DRY-RUN] Would verify flags: --network, --base-path, --config (wallet)" -ForegroundColor DarkGray
+        Write-Host "  [DRY-RUN] Would verify flags: --network, --base-path, --config, --non-interactive-mode (node)" -ForegroundColor DarkGray
     }
 }
 
-# ─── Step 5: Create test wallet ───────────────────────────────────────────────
+# --- Step 5: Node and wallet configuration -----------------------------------
+
+# Config shape and key names (grpc_server_allow_methods, snake_case method names) are the ones tools/submarine-localnet/
+# minotari-localnet.sh uses against real Minotari binaries. The Esmeralda-specific values (scanning endpoint, peers) have
+# NOT been verified against a live Esmeralda release from the cloud: check them against the release notes.
+$NodeConfigTemplate = @'
+[base_node]
+network = "esmeralda"
+grpc_enabled = true
+grpc_address = "/ip4/127.0.0.1/tcp/18142"
+grpc_server_allow_methods = [
+  "get_version", "get_tip_info", "fetch_matching_utxos", "search_payment_references_via_output_hash",
+]
+[base_node.http_wallet_query_service]
+port = 9000
+listen_ip = "127.0.0.1"
+external_address = "http://127.0.0.1:9000"
+'@
+
+$WalletConfigTemplate = @'
+[wallet]
+network = "esmeralda"
+grpc_enabled = true
+grpc_address = "/ip4/127.0.0.1/tcp/18143"
+http_server_url = "http://127.0.0.1:9000"
+fallback_http_server_url = "http://127.0.0.1:9000"
+grpc_server_allow_methods = [
+  "get_version", "get_balance", "get_address", "get_complete_address", "get_transaction_info",
+  "send_sha_atomic_swap_transaction", "claim_sha_atomic_swap_transaction", "claim_htlc_refund_transaction",
+]
+'@
 
 function Step-CreateTestWallet {
-    Write-Step "5. CREATE DEDICATED ESMERALDA TEST WALLET"
+    Write-Step "5. WRITE NODE AND TEST-WALLET CONFIGURATION"
     Write-Host ""
     Write-Host "  *** IMPORTANT ***" -ForegroundColor Yellow
-    Write-Host "  This creates a SEPARATE test wallet with its own seed phrase." -ForegroundColor Yellow
-    Write-Host "  It has NOTHING to do with your existing Tari Universe Desktop wallet." -ForegroundColor Yellow
-    Write-Host "  The test wallet is for DISPOSABLE Esmeralda tXTM only." -ForegroundColor Yellow
+    Write-Host "  The test wallet is SEPARATE from your Tari Universe Desktop wallet and uses its own data dir." -ForegroundColor Yellow
+    Write-Host "  It is created on its FIRST START (Step 6), where you choose its password and see its seed words." -ForegroundColor Yellow
+    Write-Host "  Use it for DISPOSABLE Esmeralda tXTM only." -ForegroundColor Yellow
     Write-Host ""
-    Write-Host "  Test wallet data dir: $WalletDataDir"
+    Write-Host "  Data dir: $WalletDataDir"
 
-    $walletDbDir = Join-Path $WalletDataDir "wallet"
-    $walletDb    = Join-Path $walletDbDir "wallet.db"
-    $walletExe   = Join-Path $MinotariBinPath "minotari_console_wallet.exe"
+    $nodeDir     = Join-Path $WalletDataDir 'node'
+    $walletDir   = Join-Path $WalletDataDir 'wallet'
+    $nodeConfig  = Join-Path $nodeDir 'config.toml'
+    $walletConfig = Join-Path $walletDir 'config.toml'
 
-    if (Test-Path $walletDb) {
-        Write-Host "  Test wallet already exists at $walletDb" -ForegroundColor Green
-        Write-Host "  (Skipping creation — wallet already initialized)"
-        return
-    }
-
-    Write-Host ""
-    Write-Host "  Running wallet init (interactive — creates new seed phrase):" -ForegroundColor Cyan
-    Write-Host "  RECORD YOUR SEED PHRASE when prompted (optional for test wallet)."
-    Write-Host ""
-
-    $initCmd = @(
-        $walletExe,
-        "--network", "esmeralda",
-        "--wallet-db-file", $walletDb,
-        "--grpc-enabled",
-        "--grpc-port", "18143",
-        "--grpc-address", "/ip4/127.0.0.1/tcp/18143",
-        "--non-interactive-mode",
-        "--init"
-    )
-
-    Invoke-Step "Initialize test wallet (creates new seed)" {
-        Write-Host "  Running: $($initCmd -join ' ')"
-        if (-not $DryRun) {
-            & $walletExe `
-                --network esmeralda `
-                --wallet-db-file $walletDb `
-                --grpc-enabled `
-                --grpc-port 18143 `
-                --grpc-address /ip4/127.0.0.1/tcp/18143 `
-                --non-interactive-mode `
-                --init
+    Invoke-Step "Write config.toml files (existing files are kept)" {
+        New-Item -ItemType Directory -Force -Path $nodeDir, $walletDir | Out-Null
+        foreach ($pair in @(@($nodeConfig, $NodeConfigTemplate), @($walletConfig, $WalletConfigTemplate))) {
+            if (Test-Path $pair[0]) {
+                Write-Host "  Kept existing $($pair[0])" -ForegroundColor Green
+            } else {
+                Set-Content -Path $pair[0] -Value $pair[1] -Encoding Ascii
+                Write-Host "  Wrote $($pair[0])" -ForegroundColor Green
+            }
         }
     }
-
-    Write-Host "  Test wallet initialized at: $walletDb" -ForegroundColor Green
+    Write-Host ""
+    Write-Host "  The wallet allows ONLY: get_version, get_balance, get_address, get_complete_address, get_transaction_info," -ForegroundColor DarkGray
+    Write-Host "  send_sha_atomic_swap_transaction, claim_sha_atomic_swap_transaction, claim_htlc_refund_transaction." -ForegroundColor DarkGray
 }
 
-# ─── Step 6: Start wallet and node ────────────────────────────────────────────
+# --- Step 6: Start wallet and node --------------------------------------------
 
 function Step-StartWalletAndNode {
-    Write-Step "6. START WALLET AND BASE NODE"
+    Write-Step "6. START BASE NODE AND WALLET"
     Write-Host ""
     Write-Host "  Open TWO separate PowerShell windows and run:"
-    Write-Host ""
-    Write-Host "  === WINDOW 1: Base Node ===" -ForegroundColor Cyan
 
-    $nodeDataDir = Join-Path $WalletDataDir "node"
-    $nodeExe     = Join-Path $MinotariBinPath "minotari_node.exe"
-    $walletExe   = Join-Path $MinotariBinPath "minotari_console_wallet.exe"
-    $walletDbDir = Join-Path $WalletDataDir "wallet"
-    $walletDb    = Join-Path $walletDbDir "wallet.db"
+    $nodeExe      = Join-Path $MinotariBinPath "minotari_node.exe"
+    $walletExe    = Join-Path $MinotariBinPath "minotari_console_wallet.exe"
+    $nodeDir      = Join-Path $WalletDataDir 'node'
+    $walletDir    = Join-Path $WalletDataDir 'wallet'
     $nodeLogFile   = Join-Path $LogDir "minotari_node.log"
     $walletLogFile = Join-Path $LogDir "minotari_wallet.log"
 
-    # Ensure log directory exists
     if (-not $DryRun) {
         New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
     }
 
     Write-Host ""
-    Write-Host "  & '$nodeExe' ``" -ForegroundColor White
-    Write-Host "      --network esmeralda ``" -ForegroundColor White
-    Write-Host "      --data-dir '$nodeDataDir' ``" -ForegroundColor White
-    Write-Host "      --grpc-enabled ``" -ForegroundColor White
-    Write-Host "      --grpc-port 18142 ``" -ForegroundColor White
-    Write-Host "      --grpc-address /ip4/127.0.0.1/tcp/18142 ``" -ForegroundColor White
-    Write-Host "      2>&1 | Tee-Object '$nodeLogFile'" -ForegroundColor White
+    Write-Host "  === WINDOW 1: Base Node ===" -ForegroundColor Cyan
+    Write-Host "  & '$nodeExe' --network esmeralda -b '$nodeDir' -c '$(Join-Path $nodeDir 'config.toml')' --non-interactive-mode 2>&1 | Tee-Object '$nodeLogFile'" -ForegroundColor White
     Write-Host ""
-    Write-Host "  === WINDOW 2: Wallet ===" -ForegroundColor Cyan
+    Write-Host "  === WINDOW 2: Wallet (first start creates the wallet: choose a password, note the seed words offline) ===" -ForegroundColor Cyan
+    Write-Host "  & '$walletExe' --network esmeralda -b '$walletDir' -c '$(Join-Path $walletDir 'config.toml')'" -ForegroundColor White
     Write-Host ""
-    Write-Host "  & '$walletExe' ``" -ForegroundColor White
-    Write-Host "      --network esmeralda ``" -ForegroundColor White
-    Write-Host "      --wallet-db-file '$walletDb' ``" -ForegroundColor White
-    Write-Host "      --grpc-enabled ``" -ForegroundColor White
-    Write-Host "      --grpc-port 18143 ``" -ForegroundColor White
-    Write-Host "      --grpc-address /ip4/127.0.0.1/tcp/18143 ``" -ForegroundColor White
-    Write-Host "      2>&1 | Tee-Object '$walletLogFile'" -ForegroundColor White
-    Write-Host ""
-    Write-Host "  Logs written to: $LogDir" -ForegroundColor DarkGray
-    Write-Host ""
-    Write-Host "  Wait for both to show 'Listening on 127.0.0.1' before proceeding." -ForegroundColor Yellow
-    Write-Host "  Wait for the base node to sync to the tip (this may take 30+ minutes)." -ForegroundColor Yellow
+    Write-Host "  Logs: $LogDir" -ForegroundColor DarkGray
+    Write-Host "  Wait for the base node to sync to the tip (this may take 30+ minutes) before continuing." -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  NOTES:" -ForegroundColor Cyan
-    Write-Host "   - gRPC is bound to 127.0.0.1 (loopback only) — not exposed on the network"
-    Write-Host "   - '--network esmeralda' ensures only Esmeralda data is used"
-    Write-Host "   - Data dir is SEPARATE from Tari Universe Desktop"
-    Write-Host "   - Verify these flags match your release: minotari_node.exe --help"
+    Write-Host "   - gRPC is bound to 127.0.0.1 (loopback only); the companion refuses any other address"
+    Write-Host "   - Run node, wallet and every Shadow Swap command in THIS Windows environment. A process inside WSL2"
+    Write-Host "     cannot reach this wallet on its 127.0.0.1 (unless WSL mirrored networking is enabled)."
+    Write-Host "   - -b/-c are the base-path and config flags used by the localnet harness; confirm with --help on your release"
 }
 
-# ─── Step 7: Verify prerequisites ─────────────────────────────────────────────
+# --- Step 7b: Read-only readiness diagnostics ---------------------------------
+
+function Step-Readiness {
+    Write-Step "7b. READ-ONLY READINESS DIAGNOSTICS"
+    Write-Host ""
+    Write-Host "  Reads versions, networks, wallet/indexer capabilities and prerequisites. Signs and sends nothing."
+    Write-Host "  Exit codes: 0 ready | 1 a local prerequisite failed | 2 incomplete install or bad arguments |"
+    Write-Host "              3 local setup fine but the network is not (yet) compatible. Outside WSL the Ootle tool"
+    Write-Host "              (Linux binary) is absent, so l2.ootle-tool is expected to FAIL on this Windows-native path."
+    $jsonFile = Join-Path $LogDir 'readiness-esmeralda.json'
+    Invoke-Step "Readiness diagnostics (read-only)" {
+        Push-Location $RepoDir
+        try {
+            New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+            node tools\l1-companion\submarine-preflight.mjs --network esmeralda --wallet-grpc $WalletGrpc --base-node-grpc $BaseNodeGrpc --json-file $jsonFile
+            Write-Host "  Exit code $LASTEXITCODE. Machine-readable report: $jsonFile" -ForegroundColor Cyan
+        } finally { Pop-Location }
+    }
+}
+
+# --- Step 7: Verify prerequisites ---------------------------------------------
 
 function Step-VerifyPrerequisites {
     Write-Step "7. VERIFY PREREQUISITES"
@@ -424,7 +462,7 @@ function Step-VerifyPrerequisites {
     }
 }
 
-# ─── Step 8: Run preflight (dry-run) ─────────────────────────────────────────
+# --- Step 8: Run preflight (dry-run) -----------------------------------------
 
 function Step-RunPreflight {
     Write-Step "8. DRY-RUN PREFLIGHT"
@@ -442,19 +480,19 @@ function Step-RunPreflight {
     }
 }
 
-# ─── Step 9: Fund from faucet ─────────────────────────────────────────────────
+# --- Step 9: Fund from faucet -------------------------------------------------
 
 function Step-FundFaucet {
     Write-Step "9. FUND TEST WALLET FROM FAUCET"
     Write-Host ""
     Write-Host "  HOW TO FIND YOUR TEST WALLET ADDRESS:" -ForegroundColor Cyan
-    Write-Host "  ─────────────────────────────────────────────────────────────────"
+    Write-Host "  -----------------------------------------------------------------"
     Write-Host "  The dry-run preflight (Step 8) printed your wallet address."
     Write-Host "  Look in that output for lines like:" -ForegroundColor DarkGray
     Write-Host "    'Public key / interactive address: ...' " -ForegroundColor DarkGray
     Write-Host "    'One-sided address: ...'               " -ForegroundColor DarkGray
     Write-Host "  LOCAL_VERIFICATION_REQUIRED: Copy the address from that dry-run output." -ForegroundColor Yellow
-    Write-Host "  Use the base58 or emoji-ID format printed — NOT raw 64-char hex bytes." -ForegroundColor Yellow
+    Write-Host "  Use the base58 or emoji-ID format printed - NOT raw 64-char hex bytes." -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  !! SAFETY: This test wallet is SEPARATE from any other Tari wallet." -ForegroundColor Red
     Write-Host "     Fund ONLY this test wallet address (from the dry-run above)." -ForegroundColor Red
@@ -476,12 +514,12 @@ function Step-FundFaucet {
     if (-not $DryRun) { $null = Read-Host }
 }
 
-# ─── Step 10: Run claim test ──────────────────────────────────────────────────
+# --- Step 10: Run claim test --------------------------------------------------
 
 function Step-RunClaimTest {
-    Write-Step "10. RUN CLAIM TEST (T01–T07)"
+    Write-Step "10. RUN CLAIM TEST (T01-T07)"
     Write-Host ""
-    Write-Host "  Submits: Fund HTLC → observe OUTPUT → claim → observe SPENT by CLAIM"
+    Write-Host "  Submits: Fund HTLC -> observe OUTPUT -> claim -> observe SPENT by CLAIM"
     Write-Host "  Approves each transaction interactively (or use --yes for auto-approve)."
     Write-Host ""
     $cmd = "node '$RepoDir\$TestScript' --submit --test=claim --walletd=$WalletGrpc --base-node=$BaseNodeGrpc"
@@ -495,14 +533,14 @@ function Step-RunClaimTest {
     }
 }
 
-# ─── Step 11: Run error test ──────────────────────────────────────────────────
+# --- Step 11: Run error test --------------------------------------------------
 
 function Step-RunErrorTest {
-    Write-Step "11. RUN ERROR PATH TESTS (T08–T11)"
+    Write-Step "11. RUN ERROR PATH TESTS (T08-T11)"
     Write-Host ""
     Write-Host "  Tests: wrong preimage (expect gRPC 3), double-claim (expect gRPC 9),"
     Write-Host "         pre-timelock refund rejection (expect gRPC 9)."
-    Write-Host "  T11 creates a pending refund HTLC — record the outputHash it prints."
+    Write-Host "  T11 creates a pending refund HTLC - record the outputHash it prints."
     Write-Host ""
     $cmd = "node '$RepoDir\$TestScript' --submit --test=errors --walletd=$WalletGrpc --base-node=$BaseNodeGrpc"
     Write-Host "  $cmd" -ForegroundColor White
@@ -519,13 +557,13 @@ function Step-RunErrorTest {
     Write-Host "  You will need it for Step 12 after the timelock expires (~24 hours)." -ForegroundColor Yellow
 }
 
-# ─── Step 12: Resume refund test ──────────────────────────────────────────────
+# --- Step 12: Resume refund test ----------------------------------------------
 
 function Step-RunRefundResume {
-    Write-Step "12. RESUME REFUND TEST (T12–T13)"
+    Write-Step "12. RESUME REFUND TEST (T12-T13)"
     Write-Host ""
     Write-Host "  TIMELOCK MATURITY CALCULATION:" -ForegroundColor Cyan
-    Write-Host "  ─────────────────────────────────────────────────────────────────"
+    Write-Host "  -----------------------------------------------------------------"
     Write-Host "  Esmeralda block time is approximately 2 minutes."
     Write-Host "  The HTLC refund timelock is 720 blocks (~24 hours)."
     Write-Host ""
@@ -534,13 +572,13 @@ function Step-RunRefundResume {
     Write-Host ""
     Write-Host "  Maturity = (block height when HTLC was funded) + 720" -ForegroundColor Yellow
     Write-Host "  LOCAL_VERIFICATION_REQUIRED: Record the funding block height from Step 10/11 output." -ForegroundColor Yellow
-    Write-Host "  The script printed 'mined_in_block_height: N' — your maturity block is N + 720." -ForegroundColor Yellow
+    Write-Host "  The script printed 'mined_in_block_height: N' - your maturity block is N + 720." -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  Example calculation:" -ForegroundColor DarkGray
-    Write-Host "    Funded at block 100000  → refund available at block 100720" -ForegroundColor DarkGray
-    Write-Host "    At ~2 min/block: 720 blocks ≈ 1440 minutes ≈ 24 hours" -ForegroundColor DarkGray
+    Write-Host "    Funded at block 100000  -> refund available at block 100720" -ForegroundColor DarkGray
+    Write-Host "    At ~2 min/block: 720 blocks ~ 1440 minutes ~ 24 hours" -ForegroundColor DarkGray
     Write-Host ""
-    Write-Host "  Wait: ~720 blocks ≈ ~24 hours on Esmeralda before the timelock expires."
+    Write-Host "  Wait: ~720 blocks ~ ~24 hours on Esmeralda before the timelock expires."
     Write-Host "  The pending HTLC output hash was printed at the end of Step 11."
     Write-Host ""
     Write-Host "  Check pending journal entries at any time:"
@@ -556,7 +594,7 @@ function Step-RunRefundResume {
     if (-not $DryRun) {
         $observeHash = Read-Host "  Enter the outputHashHex from Step 11 (or press Enter to skip)"
     } else {
-        Write-Host "  [DRY-RUN] Would prompt for outputHashHex — skipping Read-Host." -ForegroundColor DarkGray
+        Write-Host "  [DRY-RUN] Would prompt for outputHashHex - skipping Read-Host." -ForegroundColor DarkGray
     }
     if ($observeHash -and $observeHash.Length -eq 64) {
         $cmd = "node '$RepoDir\$TestScript' --submit --test=refund --observe=$observeHash --walletd=$WalletGrpc --base-node=$BaseNodeGrpc"
@@ -575,12 +613,12 @@ function Step-RunRefundResume {
     }
 }
 
-# ─── Main ─────────────────────────────────────────────────────────────────────
+# --- Main ---------------------------------------------------------------------
 
 function Main {
     Write-Host ""
     Write-Host ("*" * 70) -ForegroundColor Magenta
-    Write-Host "  Shadow Swap — Esmeralda L1 HTLC Qualification — Windows Setup" -ForegroundColor Magenta
+    Write-Host "  Shadow Swap - Esmeralda L1 HTLC Qualification - Windows Setup" -ForegroundColor Magenta
     Write-Host ("*" * 70) -ForegroundColor Magenta
     Write-Host ""
     Write-Host "  *** SAFETY WARNING ***" -ForegroundColor Red
@@ -590,7 +628,7 @@ function Main {
     Write-Host ""
 
     if ($DryRun) {
-        Write-Host "  MODE: DRY-RUN — commands will be printed but not executed." -ForegroundColor Yellow
+        Write-Host "  MODE: DRY-RUN - commands will be printed but not executed." -ForegroundColor Yellow
     }
 
     Write-Host "  Phase:            $Phase"
@@ -629,6 +667,7 @@ function Main {
 
     if ($runPreflight) {
         Step-VerifyPrerequisites
+        Step-Readiness
         Step-RunPreflight
         Step-FundFaucet
     }
@@ -639,15 +678,15 @@ function Main {
     # D7: Qualification checklist instead of COMPLETE banner
     Write-Host ""
     Write-Host ("=" * 70) -ForegroundColor Cyan
-    Write-Host "  Shadow Swap — Esmeralda L1 HTLC Qualification Checklist" -ForegroundColor Cyan
+    Write-Host "  Shadow Swap - Esmeralda L1 HTLC Qualification Checklist" -ForegroundColor Cyan
     Write-Host ("=" * 70) -ForegroundColor Cyan
     Write-Host ""
     Write-Host "  Qualification levels (check which apply to this run):"
     Write-Host ""
-    Write-Host "  [ ] [L1-SIM]  Simulated — walletd-sim, no real consensus (CI only)"
+    Write-Host "  [ ] [L1-SIM]  Simulated - walletd-sim, no real consensus (CI only)"
     Write-Host "        Acceptable for unit/integration CI. NOT sufficient for production."
     Write-Host ""
-    Write-Host "  [ ] [L1-REAL] Real Esmeralda consensus — verify ALL of the following:"
+    Write-Host "  [ ] [L1-REAL] Real Esmeralda consensus - verify ALL of the following:"
     Write-Host ""
     Write-Host "    Binary verification (Step 4b):"
     Write-Host "        [ ] SHA256 checksums verified against official GitHub release"
@@ -659,7 +698,7 @@ function Main {
     Write-Host "        [ ] Peer count > 0 confirmed before any transaction"
     Write-Host ""
     Write-Host "    Claim path evidence (requires live blockchain confirmation):"
-    Write-Host "        [ ] T01-T07 PASS: Fund → observed OUTPUT → Claim → SPENT by CLAIM"
+    Write-Host "        [ ] T01-T07 PASS: Fund -> observed OUTPUT -> Claim -> SPENT by CLAIM"
     Write-Host "        [ ] T05 obs2.by === 'CLAIM' confirmed before CLAIMED journal entry"
     Write-Host "        [ ] T06 mined_in_block_height > 0 confirmed (on-chain evidence)"
     Write-Host "        [ ] No FUNDING_INTENT left unresolved in journal after T01-T07"
@@ -676,19 +715,19 @@ function Main {
     Write-Host "        [ ] Maturity block height verified: funding_height + 720 reached"
     Write-Host "        [ ] mined_in_block_height > 0 for refund tx (on-chain evidence)"
     Write-Host ""
-    Write-Host "  [ ] [CROSS]   Cross-layer XTM<>TARI — requires separate CONSENSUS_UNSAFE lift"
-    Write-Host "        NOT covered by this script. Requires explicit operator approval."
+    Write-Host "  [ ] [CROSS]   Cross-layer XTM<>TARI - blocked until the network is recorded as compatible (P1/P2)"
+    Write-Host "        NOT covered by this script (WSL workflow, docs/TESTNET-OPERATOR-HANDOFF.md)."
     Write-Host ""
     Write-Host "  EVIDENCE LEVELS:" -ForegroundColor Yellow
-    Write-Host "  [L1-SIM]  — simulated only; walletd-sim does not submit real transactions." -ForegroundColor Yellow
-    Write-Host "  [L1-REAL] T08-T11 — wallet-level rejection confirmed; walletd refused." -ForegroundColor Yellow
-    Write-Host "  [L1-REAL] T01-T07, T12-T13 — on-chain evidence; mined_in_block_height > 0." -ForegroundColor Yellow
+    Write-Host "  [L1-SIM]  - simulated only; walletd-sim does not submit real transactions." -ForegroundColor Yellow
+    Write-Host "  [L1-REAL] T08-T11 - wallet-level rejection confirmed; walletd refused." -ForegroundColor Yellow
+    Write-Host "  [L1-REAL] T01-T07, T12-T13 - on-chain evidence; mined_in_block_height > 0." -ForegroundColor Yellow
     Write-Host "  Consensus-level enforcement (T08-T11) requires separate on-chain evidence." -ForegroundColor Yellow
     Write-Host ""
     Write-Host "  Reports saved in: $env:USERPROFILE\.shadow-swap-bridge\"
     Write-Host ""
-    Write-Host "  The bridge's CONSENSUS_UNSAFE gate remains active." -ForegroundColor Yellow
-    Write-Host "  Cross-layer qualification requires a separate approval gate." -ForegroundColor Yellow
+    Write-Host "  Cross-layer writes stay refused on Esmeralda: network-gate.mjs records no compatibility (P1/P2)." -ForegroundColor Yellow
+    Write-Host "  Operator consent never substitutes for it. This script does not touch that gate." -ForegroundColor Yellow
     Write-Host ""
 }
 

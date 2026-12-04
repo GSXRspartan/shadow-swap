@@ -13,8 +13,8 @@ Completed **P3** of the Esmeralda qualification preconditions:
 - **`tools/ootle-submarine/Cargo.toml`** — added `esmeralda` feature and `[[bin]]` entry.
 
 - **`tools/l1-companion/esmeralda-agent.mjs`** — cross-layer agent for Esmeralda qualification runs.
-  Checks `CONSENSUS_UNSAFE` gate at startup and prints a clear message; refuses write steps unless
-  `REAL_CROSSCHAIN_SUBMIT_ENV=1` is set. Runs BOTH xtmSeller and tariSeller on the operator's machine
+  Checks the write gate (`network-gate.mjs`) at startup and prints a clear message; refuses write steps unless the
+  network is recorded compatible (P1, P2) AND `REAL_CROSSCHAIN_SUBMIT_ENV=1` is set (consent alone never suffices). Runs BOTH xtmSeller and tariSeller on the operator's machine
   against Esmeralda public infrastructure. No auto-approve path (prompt-only). No miner (testnet manages
   its own). Polls every 60s instead of mining. Full protocol fidelity: R1, R3, R7, R8, R9, R13, R14,
   R16, R17 all preserved from cross-layer.mjs.
@@ -56,7 +56,7 @@ is not available from this cloud environment).
 1. Coordinate P1 disclosure with Tari team.
 2. Submit P2 HTLC amount promise to upstream; track the released version.
 3. When P1 + P2 met: build on operator's machine, run preflight, run E1–E6, file evidence.
-4. After E1–E6 accepted: remove `'esmeralda'` from `CONSENSUS_UNSAFE_NETWORKS` in a reviewed PR.
+4. After E1–E6 accepted: record `esmeralda` compatibility in `network-gate.mjs` and the app's deployment record in one reviewed PR.
 
 ---
 

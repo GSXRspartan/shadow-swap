@@ -18,7 +18,7 @@ Sequential steps required before Shadow Swap can be offered to users for Esmeral
 - [x] Indexer retention check at setup (R11)
 - [x] Epoch lag timing profile for Esmeralda (R13)
 - [x] `MAINNET_REFUSED` gate: unconditional, cannot be bypassed
-- [x] `CONSENSUS_UNSAFE` gate: blocks Esmeralda + mainnet until P1
+- [x] Write gate (`tools/l1-companion/network-gate.mjs`): public networks need recorded compatibility (P1, P2) AND operator consent; consent never substitutes; unknown networks refused; used by the bridge, CLI and agent
 - [x] Esmeralda agent build: `ootle-submarine-esmeralda` binary
 - [x] Esmeralda cross-layer agent: `tools/l1-companion/esmeralda-agent.mjs`
 
@@ -41,8 +41,7 @@ Sequential steps required before Shadow Swap can be offered to users for Esmeral
 
 ### Gate removal (after E1–E6 accepted)
 
-- [ ] `'esmeralda'` removed from `CONSENSUS_UNSAFE_NETWORKS` in `bridge.mjs` by reviewed PR
-- [ ] Corresponding `CONSENSUS_UNSAFE` check updated in the app by reviewed PR
+- [ ] `NETWORK_COMPATIBILITY.esmeralda` in `network-gate.mjs` and `stealthInputLockAdmission` in `apps/web/src/services/protocolDeployment.ts` updated together by reviewed PR (a parity test fails if they drift)
 - [ ] PR reviewed by a second developer; reviewer confirms they read the evidence
 
 ---
@@ -56,7 +55,7 @@ Sequential steps required before Shadow Swap can be offered to users for Esmeral
 - [ ] HTLC amount promise independently audited
 - [ ] Mainnet qualification runs M1–M6 (identical to E1–E6, mainnet wallets, minimum values)
 - [ ] Evidence filed in `docs/acceptance/<date>-submarine-mainnet.md`
-- [ ] `MAINNET_REFUSED` removed from `bridge.mjs` by reviewed PR with separate reviewer sign-off
+- [ ] `MAINNET_REFUSED` removed from `network-gate.mjs` / `bridge.mjs` by reviewed PR with separate reviewer sign-off
 - [ ] Minimum mainnet swap values confirmed adequate to cover fees with margin
 - [ ] Timing parameters for mainnet profile confirmed from chain data
 

@@ -12,6 +12,11 @@ import grpc from '@grpc/grpc-js';
 import { createCompanion, loadServices, openCommitment, pc, requireLoopback } from '../companion.mjs';
 import { run } from '../cli.mjs';
 
+// These tests drive the CLI against an in-process fake wallet on loopback and label the records esmeralda. The real
+// decision (network-gate.mjs) refuses every public network today, so they substitute it explicitly; the production
+// entry point never passes deps. The refusals themselves are tested below without this double.
+const FAKE_WALLET_ONLY = { authorize: () => ({ allowed: true, blockers: [] }) };
+
 const sha = (hex) => crypto.createHash('sha256').update(Buffer.from(hex, 'hex')).digest('hex');
 
 function fakeChain() {
@@ -141,8 +146,8 @@ test('CLI: fund seals the secret, refund is refused early and succeeds at height
   const env = { SHADOWSWAP_SECRET_PASSPHRASE: 'correct horse battery', SHADOWSWAP_CUSTODY_DIR: path.join(dir, 'sealed') };
   const flags = ['--record', recordFile, '--wallet-grpc', address, '--base-node-grpc', address, '--l2-epoch', '50'];
   try {
-    await assert.rejects(run(['fund', ...flags], env), /--yes/);
-    const funded = await run(['fund', ...flags, '--yes'], env);
+    await assert.rejects(run(['fund', ...flags], env, FAKE_WALLET_ONLY), /--yes/);
+    const funded = await run(['fund', ...flags, '--yes'], env, FAKE_WALLET_ONLY);
     assert.equal(funded.executed, 'FUND_L1');
     const onDisk = fs.readFileSync(recordFile, 'utf8');
     const saved = JSON.parse(onDisk);
@@ -157,10 +162,10 @@ test('CLI: fund seals the secret, refund is refused early and succeeds at height
     chain.mine(9);
     const status = await run(['status', ...flags], env);
     assert.equal(status.stage, 'L1_FUNDED');
-    const early = await run(['refund', ...flags, '--yes'], env);
+    const early = await run(['refund', ...flags, '--yes'], env, FAKE_WALLET_ONLY);
     assert.equal(early.executed, false);
     chain.mine(720);
-    const refunded = await run(['refund', ...flags, '--yes'], env);
+    const refunded = await run(['refund', ...flags, '--yes'], env, FAKE_WALLET_ONLY);
     assert.equal(refunded.executed, 'REFUND_L1');
     const after = await run(['status', ...flags], env);
     assert.equal(after.stage, 'L1_REFUNDED');
@@ -213,11 +218,11 @@ test('CLI: the L1 claimant recovers the secret from exported escrow STATE, claim
     const flags = ['--record', recordFile, '--wallet-grpc', address, '--base-node-grpc', address, '--l2-epoch', '55'];
 
     // A forged state whose "revealed" value does not open the lock is refused before the wallet is asked.
-    const refused = await run(['claim', ...flags, '--escrow-state', forged, '--yes'], {});
+    const refused = await run(['claim', ...flags, '--escrow-state', forged, '--yes'], {}, FAKE_WALLET_ONLY);
     assert.equal(refused.executed, false);
     assert.equal(chain.calls.filter((c) => c[0] === 'claim').length, 0);
 
-    const claimed = await run(['claim', ...flags, '--escrow-state', good, '--yes'], {});
+    const claimed = await run(['claim', ...flags, '--escrow-state', good, '--yes'], {}, FAKE_WALLET_ONLY);
     assert.equal(claimed.executed, 'CLAIM_L1');
     assert.equal(chain.calls.filter((c) => c[0] === 'claim').length, 1);
     assert.equal(JSON.parse(fs.readFileSync(recordFile, 'utf8')).stage, 'PREIMAGE_REVEALED', 'a submitted claim is not settlement');
@@ -267,4 +272,46 @@ test('amount proof: Tari\'s own Pedersen check accepts the real opening and reje
   });
   assert.equal(short.verified, false);
   assert.match(short.reason, /holds 1999999 µXTM, below the 2000000 agreed/);
+});
+
+
+test('CLI gate: --yes and operator consent never make esmeralda writable; the wallet is never contacted', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l1c-gate-'));
+  try {
+    const file = path.join(dir, 'shadowswap-trade-9.json');
+    fs.writeFileSync(file, JSON.stringify({
+      swapId: 'trade-9', direction: 'L1_TO_L2', network: 'esmeralda@v049', stage: 'QUOTED', role: 'USER', l2Account: 'component_' + 'aa'.repeat(32),
+      l1Address: 'tari1user', counterpartyL2PublicKey: 'bb'.repeat(32), counterpartyL1Address: 'tari1maker', hashLockHex: '', l2ResourceAddress: 'resource_' + 'dd'.repeat(32),
+      l2RawAmount: '1000000', l1MicroAmount: '2000000', l2ExpiresAtEpoch: 0, l1RefundHeight: 0, updatedAtUnixMs: 1,
+    }));
+    const before = fs.readFileSync(file, 'utf8');
+    for (const verb of ['fund', 'claim', 'refund']) {
+      for (const consent of [undefined, '1', 'true']) {
+        let contacted = false;
+        const companion = new Proxy({}, { get() { contacted = true; return () => undefined; } });
+        const env = consent === undefined ? {} : { REAL_CROSSCHAIN_SUBMIT_ENV: consent, SHADOWSWAP_SECRET_PASSPHRASE: 'correct horse battery', SHADOWSWAP_CUSTODY_DIR: path.join(dir, 'sealed') };
+        await assert.rejects(run([verb, '--record', file, '--l2-epoch', '50', '--yes'], env, { companion }), /CONSENSUS_UNSAFE: .* is refused/, `${verb} consent=${consent}`);
+        assert.equal(contacted, false, `${verb}: the wallet must not be contacted`);
+      }
+    }
+    assert.equal(fs.readFileSync(file, 'utf8'), before, 'the record is untouched');
+    assert.equal(fs.existsSync(path.join(dir, 'sealed')), false, 'nothing was sealed');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('CLI gate: read-only status is not gated', async () => {
+  const chain = fakeChain();
+  const { server, address } = await startServer(chain);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'l1c-status-'));
+  try {
+    const file = path.join(dir, 'shadowswap-trade-10.json');
+    fs.writeFileSync(file, JSON.stringify({
+      swapId: 'trade-10', direction: 'L1_TO_L2', network: 'esmeralda@v049', stage: 'QUOTED', role: 'USER', l2Account: 'component_' + 'aa'.repeat(32),
+      l1Address: 'tari1user', counterpartyL2PublicKey: 'bb'.repeat(32), counterpartyL1Address: 'tari1maker', hashLockHex: '', l2ResourceAddress: 'resource_' + 'dd'.repeat(32),
+      l2RawAmount: '1000000', l1MicroAmount: '2000000', l2ExpiresAtEpoch: 0, l1RefundHeight: 0, updatedAtUnixMs: 1,
+    }));
+    const status = await run(['status', '--record', file, '--wallet-grpc', address, '--base-node-grpc', address, '--l2-epoch', '50'], { SHADOWSWAP_SECRET_PASSPHRASE: 'correct horse battery', SHADOWSWAP_CUSTODY_DIR: path.join(dir, 'sealed') });
+    assert.ok(status.stage);
+    assert.equal(chain.calls.filter((c) => ['send', 'claim', 'refund'].includes(c[0])).length, 0);
+  } finally { server.forceShutdown(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

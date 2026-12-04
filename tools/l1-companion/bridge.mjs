@@ -64,7 +64,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createCompanion } from './companion.mjs';
-import { authorizeNetworkWrites, NETWORK_COMPATIBILITY, OPERATOR_CONSENT_ENV } from './network-gate.mjs';
+import { authorizeNetworkWrites, authorizeWithWalletProbe, NETWORK_COMPATIBILITY, OPERATOR_CONSENT_ENV } from './network-gate.mjs';
 
 const submarine = createRequire(import.meta.url)('../../packages/protocol-client/dist/submarine/index.js');
 
@@ -197,13 +197,7 @@ function buildRouter(companion, token, network, feePerGram, maxAmountMicro, audi
   // HTLC mutations need verified protocol compatibility (network + wallet, see network-gate.mjs) AND operator
   // consent. Consent never substitutes for compatibility; unknown networks and mainnet are refused.
   async function guardNetworkWrites(res, operation) {
-    let auth = authorizeNetworkWrites({ network, env: process.env });
-    const onlyWalletUnverified = auth.blockers.length > 0 && auth.blockers.every((b) => b.code === 'WALLET_VERSION_UNVERIFIED');
-    if (onlyWalletUnverified) {
-      let walletVersions = [];
-      try { walletVersions = [(await companion.probeHtlcCapabilities()).version]; } catch { /* unreadable wallet: stays unverified */ }
-      auth = authorizeNetworkWrites({ network, env: process.env, walletVersions });
-    }
+    const auth = await authorizeWithWalletProbe({ network, env: process.env, probeVersion: async () => (await companion.probeHtlcCapabilities()).version });
     if (auth.allowed) return true;
     const first = auth.blockers[0];
     const status = first.code === 'MAINNET_REFUSED' ? 'MAINNET_REFUSED' : first.code === 'OPERATOR_CONSENT_REQUIRED' ? 'OPERATOR_CONSENT_REQUIRED' : first.code === 'UNKNOWN_NETWORK' ? 'UNKNOWN_NETWORK' : 'CONSENSUS_UNSAFE';

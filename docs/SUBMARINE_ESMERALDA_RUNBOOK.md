@@ -16,12 +16,16 @@ unconditionally.
 
 | # | Precondition | How it is checked | Today |
 |---|---|---|---|
-| P1 | Esmeralda validators enforce stealth input lock admission (upstream release, network activation) | release notes + the indexer's reported version in the cohort the app accepts; the app's `stealthInputLockAdmission` flag for the generation is set by a reviewed code change, not by configuration | **not met** (fix held privately for coordinated disclosure) |
-| P2 | A released Minotari console wallet whose HTLC proves its amount (or the opening-export alternative) | its version is added to `amountPromisingVersions` by a reviewed change after the operator verifies the promise on chain (§5) | **not met** |
+| P1 | Esmeralda validators enforce stealth input lock admission (upstream release, network activation) | release notes + the indexer's reported version in the cohort the app accepts; the app's `stealthInputLockAdmission` flag for the generation and `NETWORK_COMPATIBILITY.esmeralda` in `tools/l1-companion/network-gate.mjs` are set together by a reviewed code change, not by configuration | **not met** (fix held privately for coordinated disclosure) |
+| P2 | A released Minotari console wallet whose HTLC proves its amount (or the opening-export alternative) | its version is added to `amountPromisingWalletVersions` in `network-gate.mjs` by a reviewed change after the operator verifies the promise on chain (§6) | **not met** |
 | P3 | An agent build for Esmeralda: today `ootle-submarine-localnet` is compiled with the `localnet` feature and refuses any other network, and `cross-layer.mjs` drives LocalNet wallets | a reviewed build with an Esmeralda network profile, the approval prompt on (`--approve prompt`), and no auto-approval path | **met** (`tools/ootle-submarine/src/bin/esmeralda.rs` + `tools/l1-companion/esmeralda-agent.mjs`, built with `cargo build --features esmeralda --bin ootle-submarine-esmeralda`) |
 | P4 | Operator approval to request faucet funds and to submit each transaction | written, per session | required each time |
 
 ## 2. Machine and versions (read-only)
+
+Command syntax below is bash (WSL). On Windows-native PowerShell use `Invoke-RestMethod https://esme-indexer-a.ootle.tari.com/info`
+for the indexer lines, or simply read the same facts from the readiness report (§3). See `TESTNET-OPERATOR-HANDOFF.md`
+for the two workflows; do not mix a Windows wallet with a WSL agent.
 
 ```bash
 # WSL (Ubuntu). Minotari: the released node/wallet the network runs (never a locally patched build).
@@ -39,40 +43,44 @@ Record every output. The Ootle version must be one the app's cohort check accept
 
 ## 3. Preflight (read-only, both parties, both roles)
 
-The console wallet's `config.toml` must allow exactly the HTLC methods (`send_sha_atomic_swap_transaction`,
-`claim_sha_atomic_swap_transaction`, `claim_htlc_refund_transaction`) plus `get_version`, `get_address`,
-`get_complete_address`, `get_balance`, `get_transaction_info`. Then, per wallet:
+The console wallet's `config.toml` must allow exactly the HTLC methods and the reads below, under the key
+`grpc_server_allow_methods` (snake_case names; exact file in `TESTNET-OPERATOR-HANDOFF.md` §2.3): `send_sha_atomic_swap_transaction`,
+`claim_sha_atomic_swap_transaction`, `claim_htlc_refund_transaction`, `get_version`, `get_address`, `get_complete_address`,
+`get_balance`, `get_transaction_info`. Then, per wallet (one base node, gRPC 18142; wallet A 18143, wallet B 18153):
 
 ```bash
 node tools/l1-companion/check-network.mjs --base-node-grpc 127.0.0.1:18142
-node tools/l1-companion/submarine-preflight.mjs --network esmeralda --role xtmSeller  --wallet-grpc 127.0.0.1:18143
-node tools/l1-companion/submarine-preflight.mjs --network esmeralda --role tariSeller --wallet-grpc 127.0.0.1:18153
+node tools/l1-companion/submarine-preflight.mjs --network esmeralda --role xtmSeller  --wallet-grpc 127.0.0.1:18143 --base-node-grpc 127.0.0.1:18142
+node tools/l1-companion/submarine-preflight.mjs --network esmeralda --role tariSeller --wallet-grpc 127.0.0.1:18153 --base-node-grpc 127.0.0.1:18142
 ```
 
-What it checks, without signing or sending anything: base node reachable; the wallet's version, its address's network
-byte, and each HTLC method (probed with a malformed request the wallet refuses before touching a key); the wallet's
-amount-promise capability (by version allow-list); each indexer's network, version, transaction retention (≥ the swap's
-claim window: 720 blocks ⇒ 11 Esmeralda epochs), gossip indexing and proof verification; epoch agreement between
-indexers; the L1/L2 clock against the timing profile; whether a swap started now could still meet its deadlines; and the
-app's gate (reported, never changed).
+What it reads, without signing or sending anything: base node reachability, version, network and sync; the wallet's version,
+its address's network byte, and each HTLC method (probed with a malformed request the wallet refuses before touching a key);
+each indexer's network, version, transaction retention (>= the swap's claim window: 720 blocks => 11 Esmeralda epochs),
+gossip indexing and proof verification; epoch agreement between indexers; the L1/L2 clock against the timing profile;
+whether a swap started now could still meet its deadlines; the Ootle binary and its pinned revision; and the recorded
+network compatibility (P1, P2), reported and never changed.
 
-**Pass:** every line PASS except `gate.public-network` (a NOTE until P1 holds).
+**Reading the result** (`--json` / `--json-file` give the same data, schema `shadow-swap.readiness/1`): exit 1 means a local
+prerequisite failed; exit 3 means everything local passes but the network is not compatible. Until P1 and P2 are recorded
+the correct result on Esmeralda is **exit 3**, with both routes `BLOCKED`. There is no way to make that a pass; operator
+consent is separate and never changes it. `UNVERIFIED` lines (pinned revision vs the network's, the genesis faucet) need
+confirmation by a person.
 
-## 3b. Agent build (P3 — now met)
+## 3b. Agent build (P3: met)
 
 ```bash
-# Build the Esmeralda step binary (from the shadow-swap repo root):
+# WSL, from the shadow-swap repo root. Build the Esmeralda step binary (a Linux executable):
 cargo build --features esmeralda --bin ootle-submarine-esmeralda \
   --manifest-path tools/ootle-submarine/Cargo.toml --release
-# Binary is at: tools/ootle-submarine/target/release/ootle-submarine-esmeralda
+export OOTLE_TOOL="$PWD/tools/ootle-submarine/target/release/ootle-submarine-esmeralda"   # absolute path
 
-# Self-test: should print usage and exit 1 (the binary refuses any network except Esmeralda):
-./tools/ootle-submarine/target/release/ootle-submarine-esmeralda && echo ok || echo "usage printed — expected"
+# Self-test: prints usage and exits 1 (the binary refuses any network except Esmeralda).
+"$OOTLE_TOOL" || echo "usage printed (exit $?) - expected"
 
-# The agent (Node.js): requires the binary via OOTLE_TOOL and a loopback Minotari wallet.
-# Runs in read-only mode without REAL_CROSSCHAIN_SUBMIT_ENV set (gate active, no writes).
-OOTLE_TOOL=./tools/ootle-submarine/target/release/ootle-submarine-esmeralda \
-  node tools/l1-companion/esmeralda-agent.mjs ./dry-run-dir 2>&1 | head -20
+# The agent: needs OOTLE_TOOL and loopback Minotari wallets in the same environment (WSL).
+# While P1/P2 are unrecorded it is read-only whatever REAL_CROSSCHAIN_SUBMIT_ENV says: it prints WRITES BLOCKED and exits.
+node tools/l1-companion/esmeralda-agent.mjs ./dry-run-dir 2>&1 | head -20
 ```
 
 ## 4. Test wallets
@@ -99,12 +107,12 @@ what becomes public and the fees, and waits for `yes`. Record each approval (tim
 
 ```bash
 # Minotari: the HTLC output, its promise, and whether/when it was spent (upstream protos, grpcurl)
-B64=$(echo -n "$OUT" | xxd -r -p | base64 -w0)
-grpcurl -plaintext -import-path tari/applications/minotari_app_grpc/proto -proto base_node.proto \
+B64=$(node -e "console.log(Buffer.from(process.argv[1],'hex').toString('base64'))" "$OUT")   # no xxd/base64 needed
+grpcurl -plaintext -import-path tools/l1-companion/proto -proto base_node.proto \
   -d "{\"hashes\":[\"$B64\"]}" 127.0.0.1:18142 tari.rpc.BaseNode/FetchMatchingUtxos
-grpcurl -plaintext -import-path tari/applications/minotari_app_grpc/proto -proto base_node.proto \
+grpcurl -plaintext -import-path tools/l1-companion/proto -proto base_node.proto \
   -d "{\"hashes\":[\"$B64\"]}" 127.0.0.1:18142 tari.rpc.BaseNode/SearchPaymentReferencesViaOutputHash
-# Ootle: the escrow substate, proof-verified, from BOTH public indexers
+# Ootle: the escrow substate, proof-verified, from BOTH public indexers (PowerShell: Invoke-RestMethod on the same URL)
 curl -s "https://esme-indexer-a.ootle.tari.com/substates/$ESCROW_ID?version=0&include_proof=true" | jq '{state,verified}'
 curl -s "https://esme-indexer-b.ootle.tari.com/substates/$ESCROW_ID?version=0&include_proof=true" | jq '{state,verified}'
 ```

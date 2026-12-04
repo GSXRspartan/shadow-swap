@@ -11,14 +11,28 @@
 //        [--known-amount-promising-version V]         # local what-if for the wallet check only; never changes the route verdict
 //        [--json] [--json-file PATH]
 //
-// Exit code: 0 ready; 1 a local prerequisite failed; 3 local setup is fine but the network is not (yet) compatible.
+// Exit code: 0 ready; 1 a local prerequisite failed; 2 bad arguments or an incomplete install; 3 local setup is fine
+// but the network is not (yet) compatible.
 // Exit 0 still does not qualify a settlement, and operator consent is not needed or read for the verdict.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createCompanion } from './companion.mjs';
-import { buildReadinessReport, describeError, renderReadinessText } from './readiness.mjs';
+
+// Imported lazily so a missing install gives the operator the fix, not a module-resolution stack trace.
+let createCompanion, buildReadinessReport, describeError, renderReadinessText;
+try {
+  ({ createCompanion } = await import('./companion.mjs'));
+  ({ buildReadinessReport, describeError, renderReadinessText } = await import('./readiness.mjs'));
+} catch (e) {
+  if (e?.code !== 'ERR_MODULE_NOT_FOUND' && e?.code !== 'MODULE_NOT_FOUND') throw e;
+  console.error(`Setup incomplete: ${String(e.message).split('\n')[0]}`);
+  console.error('From the repository root run, in order:');
+  console.error('  pnpm install --frozen-lockfile');
+  console.error('  pnpm --filter @tari-ootle/protocol-client run build');
+  console.error('  cd tools/l1-companion && npm ci');
+  process.exit(2);
+}
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);

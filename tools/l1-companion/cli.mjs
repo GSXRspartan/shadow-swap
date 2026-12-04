@@ -19,6 +19,7 @@
 import fs from 'node:fs';
 import { createCompanion, openCommitment, pc } from './companion.mjs';
 import { fileCustody } from './custody.mjs';
+import { authorizeWithWalletProbe } from './network-gate.mjs';
 
 function args(argv) {
   const out = { _: [] };
@@ -66,6 +67,14 @@ export async function run(argv, env = process.env, deps = {}) {
   }
 
   const companion = deps.companion ?? createCompanion({ walletAddress: opts['wallet-grpc'] ?? '127.0.0.1:18143', baseNodeAddress: opts['base-node-grpc'] ?? '127.0.0.1:18142' });
+  if (verb !== 'status') {
+    // Compatibility and consent are separate: --yes approves THIS step, it never makes the network compatible.
+    const auth = await authorizeWithWalletProbe({ network, env, authorize: deps.authorize, probeVersion: async () => (await companion.probeHtlcCapabilities()).version });
+    if (!auth.allowed) {
+      if (deps.companion === undefined) companion.close();
+      throw new Error(`${auth.blockers[0].code}: ${verb} on ${network} is refused: ${auth.blockers.map((b) => b.reason).join('; ')}`);
+    }
+  }
   const isL1Funder = record.role === (record.direction === 'L2_TO_L1' ? 'MAKER' : 'USER');
   const epoch = await l2Epoch(opts);
   const save = async (r) => {

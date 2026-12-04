@@ -42,10 +42,17 @@ lost**:
 
 ## Commands
 
-```bash
-cd tools/l1-companion && npm ci && cd ../..
-pnpm --filter @tari-ootle/protocol-client run build   # the companion imports its dist/
+From the repository root. Install once (works the same in WSL and PowerShell):
 
+```
+pnpm install --frozen-lockfile
+pnpm --filter @tari-ootle/protocol-client run build     # PowerShell: quote it: --filter '@tari-ootle/protocol-client'
+npm --prefix tools/l1-companion ci
+```
+
+WSL / bash:
+
+```bash
 export SHADOWSWAP_SECRET_PASSPHRASE='…at least 12 characters…'
 R=shadowswap-<swapId>.json          # exported from the web app ("Export record for the L1 companion")
 W='--wallet-grpc 127.0.0.1:18143 --base-node-grpc 127.0.0.1:18142 --network esmeralda'
@@ -55,6 +62,26 @@ node tools/l1-companion/cli.mjs fund   --record $R $W --l2-epoch <epoch> --yes
 node tools/l1-companion/cli.mjs claim  --record $R $W --revealed-preimage <hex from the web app> --yes
 node tools/l1-companion/cli.mjs refund --record $R $W --yes
 ```
+
+PowerShell (same commands; `$W` is an array, not a string):
+
+```powershell
+$env:SHADOWSWAP_SECRET_PASSPHRASE = '…at least 12 characters…'
+$R = 'shadowswap-<swapId>.json'
+$W = '--wallet-grpc','127.0.0.1:18143','--base-node-grpc','127.0.0.1:18142','--network','esmeralda'
+
+node tools\l1-companion\cli.mjs status --record $R @W --l2-epoch <epoch>
+node tools\l1-companion\cli.mjs fund   --record $R @W --l2-epoch <epoch> --yes
+```
+
+Run the node, the wallet and these commands in the same environment (all Windows or all WSL2): the companion only
+talks to loopback, and a WSL2 process cannot reach a wallet on Windows' 127.0.0.1.
+
+**Gate.** `status` is read-only. `fund`, `claim` and `refund` additionally require the network to be recorded as
+compatible (`network-gate.mjs`: stealth input lock admission and an amount-promising wallet release). `--yes` approves
+that one step; it never makes a network compatible. Esmeralda is not recorded as compatible today, so these three are
+refused there before the wallet is contacted. For a read-only readiness report run
+`node tools/l1-companion/submarine-preflight.mjs --network esmeralda` (see `docs/TESTNET-OPERATOR-HANDOFF.md`).
 
 Every command:
 1. re-reads the chain;
@@ -71,10 +98,11 @@ protocol refuses to fund the L2 leg against it.
 
 ## Tests
 
-`npm test`: an in-process gRPC wallet and base node, built from the same vendored protos. It
-covers:
+`npm test` (from `tools/l1-companion`): an in-process gRPC wallet and base node, built from the same vendored protos,
+plus the bridge, gate, readiness and agent tests. It covers:
 - the exact wire fields;
 - output observation;
 - sealed custody;
 - the full fund → refund cycle through the CLI;
-- the mainnet refusal.
+- the mainnet refusal and the fail-closed write gate;
+- the read-only readiness report against fake wallet, node and indexers.
