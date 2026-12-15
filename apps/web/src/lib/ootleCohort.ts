@@ -44,6 +44,25 @@
  *              disagrees with this cohort, so this acceptance authorises READS ONLY —
  *              it changes no signing path and no template ABI assumption.
  *
+ *   - v0.57.0 (2026-12-15, Esmeralda) is likewise a SAME-GENERATION upgrade, NOT a reset:
+ *              both official indexers (`esme-indexer-{a,b}.ootle.tari.com`) report
+ *              version 0.57.0, network "esmeralda", network_byte 38, epoch 13896;
+ *              epoch 13896 is continuous from v0.55's epoch 13268, confirming no genesis
+ *              reset occurred. `/substates/fetch` answers
+ *              `{ version, value: "<base64 CBOR>" }` unchanged from v0.49/v0.55.
+ *              The wire format stays CBOR_VALUES and the generation stays V049_RESET.
+ *              0.56.x was never observed by this build and stays REFUSED.
+ *              Internal engine change in v0.57: `PublishedTemplateMetadata` gains a new
+ *              optional CBOR field `metadata_hash` (minicbor field index #4); the
+ *              pinned ootle-wasm-bor v0.49.2 decoder uses minicbor's unknown-field
+ *              skip behaviour and transparently ignores the new field — template
+ *              substate decodes remain backward-compatible.
+ *              Catalogue entries (`/templates/catalogue`) do not expose `metadata_hash`
+ *              at the JSON level; no change to `TemplateCatalogueEntry` is required.
+ *              Per-entry shape enforcement below still refuses any value whose encoding
+ *              disagrees with this cohort, so this acceptance authorises READS ONLY —
+ *              it changes no signing path and no template ABI assumption.
+ *
  * A client that guesses the format reads a CBOR receipt (a string) as "not a receipt",
  * skips it, and reports a deployed protocol as EMPTY. That is a silent false negative,
  * and it is exactly what the pre-v0.48 discovery code did. So the format is derived
@@ -85,7 +104,7 @@ export interface IndexerCohort {
 }
 
 /** Human-readable range, used in refusals and in the documentation. */
-export const SUPPORTED_INDEXER_RANGE = '0.41.x through 0.52.x, plus 0.55.x (same-generation, verified live 2026-11-20)';
+export const SUPPORTED_INDEXER_RANGE = '0.41.x through 0.52.x, plus 0.55.x and 0.57.x (same-generation, verified live 2026-12-15)';
 
 /** The cohort this build's templates and engine tests are pinned to. */
 export const PINNED_OOTLE_RELEASE = {
@@ -138,10 +157,15 @@ export function classifyIndexerVersion(version: unknown): CohortClassification {
   if (major === 0 && minor === 55) {
     return { ok: true, cohort: { version: text, major, minor, generation: 'V049_RESET', wireFormat: 'CBOR_VALUES' } };
   }
+  // v0.57.0: verified same-generation on 2026-12-15 (see the module comment for the
+  // live evidence). 0.56.x was never observed and remains refused.
+  if (major === 0 && minor === 57) {
+    return { ok: true, cohort: { version: text, major, minor, generation: 'V049_RESET', wireFormat: 'CBOR_VALUES' } };
+  }
   if (major === 0 && minor >= 41 && minor <= 47) {
     return { ok: true, cohort: { version: text, major, minor, generation: 'PRE_V048_RESET', wireFormat: 'JSON_VALUES' } };
   }
-  const direction = major > 0 || minor > 52 ? 'newer than' : 'older than';
+  const direction = major > 0 || minor > 57 ? 'newer than' : 'older than';
   return {
     ok: false,
     reason: `The endpoint runs Ootle ${text}, which is ${direction} the range this build is verified against (${SUPPORTED_INDEXER_RANGE}). Its reply format is not assumed.`,

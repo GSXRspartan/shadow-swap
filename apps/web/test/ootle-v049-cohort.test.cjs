@@ -15,6 +15,21 @@ test('v0.50.1 indexers retain the v0.49-reset CBOR decoding cohort', () => {
   assert.equal(cohort.PINNED_OOTLE_RELEASE.commit, '0b3f364dd0eaff9997b08d722948619981b62ce7');
 });
 
+test('v0.57.0 indexers retain the v0.49-reset CBOR decoding cohort (verified live 2026-12-15)', () => {
+  const result = cohort.classifyIndexerVersion('0.57.0');
+  assert.equal(result.ok, true);
+  assert.equal(result.cohort.generation, 'V049_RESET');
+  assert.equal(result.cohort.wireFormat, 'CBOR_VALUES');
+  assert.equal(result.cohort.major, 0);
+  assert.equal(result.cohort.minor, 57);
+  // v0.56 was never observed and remains refused
+  const v56 = cohort.classifyIndexerVersion('0.56.0');
+  assert.equal(v56.ok, false);
+  // v0.58 is not yet verified and must be refused
+  const v58 = cohort.classifyIndexerVersion('0.58.0');
+  assert.equal(v58.ok, false);
+});
+
 test('the v0.49-reset registry records only receipt-verified v0.50.1 public-pool deployment', () => {
   const v049 = deployment.deploymentFor('esmeralda', 'V049_RESET');
   const v048 = deployment.deploymentFor('esmeralda', 'V048_RESET');
