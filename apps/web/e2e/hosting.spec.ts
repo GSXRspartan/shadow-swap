@@ -373,28 +373,34 @@ test.describe('CSP enforcement in a real browser', () => {
 });
 
 test.describe('real Ootle/indexer reachability', () => {
-  // The configured Esmeralda indexer answers from this environment, but the
-  // reset network has no Shadow Swap deployment. This exercises the genuine
-  // protocol-not-deployed path and proves no fixture data appears.
-  test('with the reset network reachable but undeployed, the app shows no protocol and no fixture data', async ({ page }) => {
+  // The configured Esmeralda indexer answers from this environment. As of
+  // 2026-12-15 the protocol IS deployed: pool templates are published and at
+  // least one pool component exists on chain. This exercises the deployed
+  // discovery path and proves no fixture data appears even in the live state.
+  test('with the network reachable and the protocol deployed, the app lists pool components without fixture data', async ({ page }) => {
     await page.goto(`${APP_ORIGIN_UNDER_TEST}/pools`);
     // The shell must still render: an outage is not a blank page.
     await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
 
-    // A reachable reset without Shadow Swap templates must report that fact,
-    // not pretend that a deployed protocol or empty market exists.
-    await expect(page.getByText('Network reachable, protocol not yet deployed').first()).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByText('Protocol not yet deployed on this network').first()).toBeVisible();
+    // Pool components have been discovered on-chain. Wait for discovery to
+    // settle and confirm the app reports the deployed state.
+    await expect(page.getByText(/\d+ pool components? discovered/).first()).toBeVisible({ timeout: 30_000 });
+
+    // The "protocol not yet deployed" notice must NOT appear when the protocol
+    // is live — asserting it absent verifies the state machine transition.
+    await expect(page.getByText('Network reachable, protocol not yet deployed').first()).toHaveCount(0);
     // A failure must never be rendered as an authoritative zero.
     await expect(page.getByText(/0 pools/).first()).toHaveCount(0);
 
     // And absolutely no fixture data may appear in a production build.
     const body = await page.locator('body').innerText();
     for (const marker of ['FIXTURE', 'mockCandles', 'demoTrades', 'TARI / wSTABLE', 'AAA / BBB']) {
-      expect(body.includes(marker), `production build must not contain ${marker} while the indexer is down`).toBe(false);
+      expect(body.includes(marker), `production build must not contain ${marker}`).toBe(false);
     }
-    // No fabricated pool rows at all.
-    await expect(page.locator('tbody tr')).toHaveCount(0);
+    // Candidates are shown in a table: each discovered component is one row.
+    // No wallet is connected, so reserves are the explicit unavailable marker,
+    // not a fabricated number.
+    await expect(page.locator('tbody tr').first()).toBeVisible();
   });
 
   test('the NFT page also degrades honestly rather than inventing collections', async ({ page }) => {

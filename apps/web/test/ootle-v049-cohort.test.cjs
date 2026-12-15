@@ -22,6 +22,9 @@ test('v0.57.0 indexers retain the v0.49-reset CBOR decoding cohort (verified liv
   assert.equal(result.cohort.wireFormat, 'CBOR_VALUES');
   assert.equal(result.cohort.major, 0);
   assert.equal(result.cohort.minor, 57);
+  // Only the exact 0.57.0 patch was verified — 0.57.1+ are refused until separately verified
+  const v571 = cohort.classifyIndexerVersion('0.57.1');
+  assert.equal(v571.ok, false);
   // v0.56 was never observed and remains refused
   const v56 = cohort.classifyIndexerVersion('0.56.0');
   assert.equal(v56.ok, false);

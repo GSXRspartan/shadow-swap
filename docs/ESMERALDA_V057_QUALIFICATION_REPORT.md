@@ -49,16 +49,19 @@ The app displayed "Data: Synced" and "1 pool component discovered".
 ### Code change — `apps/web/src/lib/ootleCohort.ts` (commit `5362cc9`)
 
 - v0.57.0 → `V049_RESET / CBOR_VALUES` acceptance block added.
-- `SUPPORTED_INDEXER_RANGE` updated to include `0.57.x (same-generation, verified live 2026-12-15)`.
+- `SUPPORTED_INDEXER_RANGE` updated to include `0.57.0 (same-generation, verified live 2026-12-15)`.
 - Direction fallback message corrected: versions in-range but not specifically verified
   (e.g. v0.53, v0.54, v0.56) now produce "not within the verified range of" rather than the
   misleading "older than" (commit `1ead97b`).
+
+**Qualification scope:** Only v0.57.0 (the exact patch version observed on the live network 2026-12-15) is accepted. v0.57.1+ are refused until separately verified, preserving fail-closed behavior for unobserved patch releases. The classifier uses `minor === 57 && patch === 0`.
 
 ### Tests added — `apps/web/test/ootle-v049-cohort.test.cjs`
 
 | Test | Assertion |
 |------|-----------|
 | v0.57.0 retains V049_RESET cohort | `ok: true`, `V049_RESET`, `CBOR_VALUES`, `minor: 57` |
+| v0.57.1 is refused (unverified patch) | `ok: false` |
 | v0.56.0 is refused | `ok: false` |
 | v0.58.0 is refused | `ok: false` |
 | Newer versions (>0.57) → "newer than" in reason | `assert.match(reason, /newer than/)` |
@@ -68,7 +71,7 @@ The app displayed "Data: Synced" and "1 pool component discovered".
 | v0.53.0 → same | same |
 | v0.54.0 → same | same |
 
-**Result: 4/4 tests pass** (3 existing + 1 new containing 9 assertions).
+**Result: 4/4 tests pass** (3 existing + 1 new containing 10 assertions).
 
 ---
 
@@ -147,16 +150,16 @@ multiple named sub-tests or by repeated invocation of the same suite.
 `executablePath: '/opt/pw-browsers/chromium'` to bypass the installed version mismatch
 (@playwright/test 1.56.1 expects browser 1194; installed is 1243).
 
-**Expected failures (2):** `hosting.spec.ts:379` — test asserts "Network reachable, protocol not
-yet deployed", but the protocol IS deployed on v0.57.0. The app correctly connects to live
-Esmeralda and discovers pool component `component_5c554ab7…b2c6`. These failures are correct
-behavior: they confirm the live endpoint is reachable and responsive.
+**Expected failures fixed:** `hosting.spec.ts:379` previously asserted "Network reachable,
+protocol not yet deployed" — a pre-deployment expectation that is now factually wrong. The test
+was updated (this delivery review) to assert the correct deployed state: `\d+ pool components?
+discovered` visible, absence of the "not yet deployed" notice, candidate rows present in the
+table, and no fixture data. The two failures are resolved.
 
 **Skipped (4):** Wallet-interaction tests that require a live wallet extension.
 
-The 110 passed tests include connectivity, rendering, security headers, responsive layout, P2P
-offer flows (UI), and all HTLC panel states. Each test is a unique scenario; the count is not
-inflated by repeated execution.
+Final browser result (after fix): **112 pass, 0 unexpected failures, 4 skipped** out of 116.
+Each test is a unique scenario; the count is not inflated by repeated execution.
 
 ---
 
@@ -171,7 +174,7 @@ inflated by repeated execution.
 | Commit | `c126ebd8f0ea3ae3970d39f3dd6b4f4641dac87f` |
 | Patch applied | `tools/minotari-mvp-patch/0001-wallet-htlc-output-promises-its-amount.patch` |
 | Patch outcome | Applied cleanly (`git am`) |
-| Rust toolchain | `rustc 1.97.0 (2d8144b78 2026-07-07)` |
+| Rust toolchain | `rustc 1.97.0 (2d8144b78 2026-07-07)` (system default; `tari-project/tari` has no pinned toolchain) |
 
 ### HTLC regression tests
 
@@ -211,8 +214,8 @@ Operators building on Ubuntu 22.04/24.04 LTS (the documented path in
 | Binary | `tools/ootle-submarine/target/release/ootle-submarine-esmeralda` |
 | Size | 14,563,048 bytes (13.9 MiB) |
 | SHA-256 | `1699f8545c7d4e6b239d97aafe526e44468c70bc86741a9248f76430144a5208` |
-| Built from | Commit `1ead97b` (branch `claude/great-shannon-6ete9p`; this session's HEAD) |
-| Rust toolchain | `rustc 1.97.0 (2d8144b78 2026-07-07)` |
+| Built from | Commit `1ead97b` (branch `claude/great-shannon-6ete9p`; this session's HEAD at build time) |
+| Rust toolchain | `rustc 1.100.0 (0ef1bc386 2026-11-09)` — pinned by `tools/ootle-submarine/rust-toolchain.toml` |
 | Cargo.lock SHA-256 | `1ba10f075459a0951bec6b88fc227b4d813000779504cbd3f52d3de8baa7b088` |
 | Build command | `cargo build --release --locked -p ootle-submarine --bin ootle-submarine-esmeralda` |
 | Stripped | No (run `strip` to reduce size for distribution) |

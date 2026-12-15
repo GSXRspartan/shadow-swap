@@ -51,6 +51,7 @@
  *              reset occurred. `/substates/fetch` answers
  *              `{ version, value: "<base64 CBOR>" }` unchanged from v0.49/v0.55.
  *              The wire format stays CBOR_VALUES and the generation stays V049_RESET.
+ *              Only 0.57.0 is accepted; 0.57.1+ are refused until separately verified.
  *              0.56.x was never observed by this build and stays REFUSED.
  *              Internal engine change in v0.57: `PublishedTemplateMetadata` gains a new
  *              optional CBOR field `metadata_hash` (minicbor field index #4); the
@@ -104,7 +105,7 @@ export interface IndexerCohort {
 }
 
 /** Human-readable range, used in refusals and in the documentation. */
-export const SUPPORTED_INDEXER_RANGE = '0.41.x through 0.52.x, plus 0.55.x and 0.57.x (same-generation, verified live 2026-12-15)';
+export const SUPPORTED_INDEXER_RANGE = '0.41.x through 0.52.x, plus 0.55.x and 0.57.0 (same-generation, verified live 2026-12-15)';
 
 /** The cohort this build's templates and engine tests are pinned to. */
 export const PINNED_OOTLE_RELEASE = {
@@ -157,9 +158,11 @@ export function classifyIndexerVersion(version: unknown): CohortClassification {
   if (major === 0 && minor === 55) {
     return { ok: true, cohort: { version: text, major, minor, generation: 'V049_RESET', wireFormat: 'CBOR_VALUES' } };
   }
-  // v0.57.0: verified same-generation on 2026-12-15 (see the module comment for the
-  // live evidence). 0.56.x was never observed and remains refused.
-  if (major === 0 && minor === 57) {
+  // v0.57.0 only: exactly this patch release was verified on-chain 2026-12-15.
+  // 0.56.x was never observed and remains refused.
+  // 0.57.1+ are refused until separately verified (extend the patch guard then).
+  const patch = Number(match[3] ?? 0);
+  if (major === 0 && minor === 57 && patch === 0) {
     return { ok: true, cohort: { version: text, major, minor, generation: 'V049_RESET', wireFormat: 'CBOR_VALUES' } };
   }
   if (major === 0 && minor >= 41 && minor <= 47) {
