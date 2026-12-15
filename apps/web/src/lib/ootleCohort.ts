@@ -165,7 +165,15 @@ export function classifyIndexerVersion(version: unknown): CohortClassification {
   if (major === 0 && minor >= 41 && minor <= 47) {
     return { ok: true, cohort: { version: text, major, minor, generation: 'PRE_V048_RESET', wireFormat: 'JSON_VALUES' } };
   }
-  const direction = major > 0 || minor > 57 ? 'newer than' : 'older than';
+  // Classify the refusal direction so the message is accurate:
+  //   - Genuinely newer (>0.57): "newer than the verified range"
+  //   - Genuinely older (<0.41): "older than the verified range"
+  //   - In-range but not verified (0.53, 0.54, 0.56): "not within the verified range"
+  //     These are skipped minor versions between accepted ones — not strictly newer or older.
+  const direction =
+    major > 0 || minor > 57 ? 'newer than' :
+    minor < 41 ? 'older than' :
+    'not within the verified range of';
   return {
     ok: false,
     reason: `The endpoint runs Ootle ${text}, which is ${direction} the range this build is verified against (${SUPPORTED_INDEXER_RANGE}). Its reply format is not assumed.`,

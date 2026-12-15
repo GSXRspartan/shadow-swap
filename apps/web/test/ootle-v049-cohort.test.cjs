@@ -40,3 +40,39 @@ test('the v0.49-reset registry records only receipt-verified v0.50.1 public-pool
   assert.equal(deployment.crossLayerAvailability(v048).kind, 'INCOMPATIBLE_GENERATION');
   assert.equal(deployment.crossLayerAvailability(v049).kind, 'NOT_RECORDED');
 });
+
+test('unsupported versions produce accurate direction messages in rejection reason', () => {
+  // Genuinely newer: major>0 or minor>57 → "newer than"
+  const v058 = cohort.classifyIndexerVersion('0.58.0');
+  assert.equal(v058.ok, false);
+  assert.match(v058.reason, /newer than/);
+
+  const v100 = cohort.classifyIndexerVersion('1.0.0');
+  assert.equal(v100.ok, false);
+  assert.match(v100.reason, /newer than/);
+
+  // Genuinely older: minor<41 → "older than"
+  const v040 = cohort.classifyIndexerVersion('0.40.0');
+  assert.equal(v040.ok, false);
+  assert.match(v040.reason, /older than/);
+
+  const v010 = cohort.classifyIndexerVersion('0.10.0');
+  assert.equal(v010.ok, false);
+  assert.match(v010.reason, /older than/);
+
+  // In-range but skipped (0.41-0.47, 0.53, 0.54, 0.56): "not within the verified range of"
+  // (not "older than" or "newer than")
+  const v056 = cohort.classifyIndexerVersion('0.56.0');
+  assert.equal(v056.ok, false);
+  assert.match(v056.reason, /not within the verified range of/);
+  assert.doesNotMatch(v056.reason, /older than/);
+  assert.doesNotMatch(v056.reason, /newer than/);
+
+  const v053 = cohort.classifyIndexerVersion('0.53.0');
+  assert.equal(v053.ok, false);
+  assert.match(v053.reason, /not within the verified range of/);
+
+  const v054 = cohort.classifyIndexerVersion('0.54.0');
+  assert.equal(v054.ok, false);
+  assert.match(v054.reason, /not within the verified range of/);
+});
