@@ -34,27 +34,49 @@ Trading on Esmeralda remains gated by `CONSENSUS_UNSAFE` (P1) and `amountPromisi
 
 ## 1. Ootle v0.57.0 cohort qualification
 
-### Finding
+### Finding — PROVISIONAL
 
-Esmeralda v0.57.0 runs in the same network generation as v0.49-reset. The epoch increased
-monotonically from v0.49 through v0.50, v0.51, v0.52, v0.55, and now v0.57 — no intermediate
-network reset. The wire format is unchanged: substate values are base64-encoded CBOR blobs
-(CBOR_VALUES), identical to what v0.50.1 produced.
+Esmeralda v0.57.0 is accepted as the same network generation as v0.49-reset, based on
+epoch-continuity observation and live wire-format confirmation. This acceptance is
+**provisional** pending evidence not yet obtained (see limitations below).
 
-**Live evidence (2026-12-15):** The browser connected to `esme-indexer-a.ootle.tari.com` running
-`v0.57.0`; `classifyIndexerVersion('0.57.0')` returned `ok: true`, generation `V049_RESET`,
-wire format `CBOR_VALUES`. Pool component `component_5c554ab7…b2c6` was discovered on-chain.
-The app displayed "Data: Synced" and "1 pool component discovered".
+**Observed evidence (2026-12-15):**
+- Both official indexers (`esme-indexer-{a,b}.ootle.tari.com`) confirmed running v0.57.0,
+  network "esmeralda", network_byte 38, epoch 13896.
+- Epoch 13896 is continuous from v0.55's epoch 13268 — no genesis reset occurred between
+  the two observed versions.
+- `/substates/fetch` returned `{ version, value: "<base64 CBOR>" }` identical in shape to
+  v0.49/v0.55, confirming the wire format remains CBOR_VALUES.
+- Pool component `component_5c554ab7…b2c6` was discovered on-chain. The app displayed
+  "Data: Synced" and "1 pool component discovered".
+
+**Evidence limitations — independent verification not yet complete:**
+
+| Item | Status |
+|------|--------|
+| Tari v0.57 release notes / changelog review | **NOT DONE** — no changelog review was performed to confirm the absence of undocumented network-breaking changes |
+| Independent Tari network team confirmation | **NOT DONE** — no confirmation from the Tari team was obtained |
+| v0.56.x observation | **NOT OBSERVED** — v0.56.x was never seen running on Esmeralda; the skip from v0.55 to v0.57 is unexplained |
+
+Until at least one of (changelog review, Tari team confirmation) is completed, the acceptance
+is restricted to exactly v0.57.0 by the `minor === 57 && patch === 0` guard. v0.57.1+ are
+refused. This restriction must not be relaxed without that independent verification.
+
+The acceptance authorises **read operations only** (pool component discovery). No signing path
+or template ABI assumption is changed.
 
 ### Code change — `apps/web/src/lib/ootleCohort.ts` (commit `5362cc9`)
 
-- v0.57.0 → `V049_RESET / CBOR_VALUES` acceptance block added.
+- v0.57.0 → `V049_RESET / CBOR_VALUES` provisional acceptance block added.
 - `SUPPORTED_INDEXER_RANGE` updated to include `0.57.0 (same-generation, verified live 2026-12-15)`.
 - Direction fallback message corrected: versions in-range but not specifically verified
   (e.g. v0.53, v0.54, v0.56) now produce "not within the verified range of" rather than the
   misleading "older than" (commit `1ead97b`).
 
-**Qualification scope:** Only v0.57.0 (the exact patch version observed on the live network 2026-12-15) is accepted. v0.57.1+ are refused until separately verified, preserving fail-closed behavior for unobserved patch releases. The classifier uses `minor === 57 && patch === 0`.
+**Qualification scope:** Only v0.57.0 (the exact patch version observed on the live network
+2026-12-15) is accepted. v0.57.1+ are refused until separately verified. The classifier uses
+`minor === 57 && patch === 0`. To extend coverage to v0.57.x in general, a Tari changelog
+review or Tari team confirmation must be completed first.
 
 ### Tests added — `apps/web/test/ootle-v049-cohort.test.cjs`
 

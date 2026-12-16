@@ -44,15 +44,19 @@
  *              disagrees with this cohort, so this acceptance authorises READS ONLY —
  *              it changes no signing path and no template ABI assumption.
  *
- *   - v0.57.0 (2026-12-15, Esmeralda) is likewise a SAME-GENERATION upgrade, NOT a reset:
- *              both official indexers (`esme-indexer-{a,b}.ootle.tari.com`) report
+ *   - v0.57.0 (2026-12-15, Esmeralda) PROVISIONAL same-generation acceptance:
+ *              Evidence basis — epoch continuity and wire-format observation only:
+ *              both official indexers (`esme-indexer-{a,b}.ootle.tari.com`) reported
  *              version 0.57.0, network "esmeralda", network_byte 38, epoch 13896;
- *              epoch 13896 is continuous from v0.55's epoch 13268, confirming no genesis
- *              reset occurred. `/substates/fetch` answers
- *              `{ version, value: "<base64 CBOR>" }` unchanged from v0.49/v0.55.
- *              The wire format stays CBOR_VALUES and the generation stays V049_RESET.
- *              Only 0.57.0 is accepted; 0.57.1+ are refused until separately verified.
- *              0.56.x was never observed by this build and stays REFUSED.
+ *              epoch 13896 is continuous from v0.55's epoch 13268, with no genesis
+ *              reset between them. `/substates/fetch` returned
+ *              `{ version, value: "<base64 CBOR>" }` unchanged from v0.49/v0.55,
+ *              confirming the wire format remains CBOR_VALUES.
+ *              Evidence NOT yet obtained: (a) a Tari v0.57 release-notes / changelog
+ *              review to confirm no undocumented network-breaking change; (b) independent
+ *              confirmation from the Tari network team. Until one of those is done this
+ *              acceptance is PROVISIONAL and restricted to exactly 0.57.0 (patch guard
+ *              below). v0.57.1+ are refused; v0.56.x was never observed and stays REFUSED.
  *              Internal engine change in v0.57: `PublishedTemplateMetadata` gains a new
  *              optional CBOR field `metadata_hash` (minicbor field index #4); the
  *              pinned ootle-wasm-bor v0.49.2 decoder uses minicbor's unknown-field
