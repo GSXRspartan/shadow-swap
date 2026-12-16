@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15  
 **Branch:** `claude/great-shannon-6ete9p`  
-**Commits (this session):** `1ead97b`, `4abd9e7`, `5362cc9`
+**Commits (this session):** `5362cc9`, `4abd9e7`, `1ead97b`, `2ca727a`, `4237caa`
 
 ---
 
@@ -146,20 +146,29 @@ multiple named sub-tests or by repeated invocation of the same suite.
 
 ## 4. Browser (Chromium) end-to-end tests
 
-**110 pass, 2 expected failures, 4 skipped** out of 116 total — run with
-`executablePath: '/opt/pw-browsers/chromium'` to bypass the installed version mismatch
-(@playwright/test 1.56.1 expects browser 1194; installed is 1243).
+Run config: `executablePath: '/opt/pw-browsers/chromium'` required to bypass installed
+version mismatch (@playwright/test 1.56.1 expects browser 1194; pre-installed is 1243).
+Both `hosting` and `chromium-desktop` projects run against live Esmeralda indexers.
 
-**Expected failures fixed:** `hosting.spec.ts:379` previously asserted "Network reachable,
-protocol not yet deployed" — a pre-deployment expectation that is now factually wrong. The test
-was updated (this delivery review) to assert the correct deployed state: `\d+ pool components?
-discovered` visible, absence of the "not yet deployed" notice, candidate rows present in the
-table, and no fixture data. The two failures are resolved.
+**Tests corrected (this session):** `hosting.spec.ts:380` previously asserted "Network reachable,
+protocol not yet deployed" — a pre-deployment expectation that became factually wrong when
+the protocol was deployed. Updated (commit `4237caa`) to assert the correct deployed state:
+`\d+ pool components? discovered` visible, absence of the "not yet deployed" notice,
+candidate rows present in the table, and no fixture data.
 
-**Skipped (4):** Wallet-interaction tests that require a live wallet extension.
+**Pre-existing failure (not caused by this session):** `security.spec.ts:470`
+"the app logs nothing to the console" fails in the `hosting` project because
+Chromium 1243 emits `Permissions-Policy` warnings for the `bluetooth` feature name
+(present in `dist/_headers` since before this session). The same test passes in
+`chromium-desktop` where `vite preview` does not serve the `_headers` file.
+This failure is not introduced by our changes.
 
-Final browser result (after fix): **112 pass, 0 unexpected failures, 4 skipped** out of 116.
-Each test is a unique scenario; the count is not inflated by repeated execution.
+**Skipped (8 across both projects):** Wallet-interaction tests that require a live wallet extension.
+
+Final browser result (2026-12-16, live Esmeralda):
+**189 passed, 1 pre-existing failure (security.spec.ts/Permissions-Policy/bluetooth), 8 skipped**
+out of 198 total across both projects. Each test is a unique scenario; the count is
+not inflated by repeated execution.
 
 ---
 
@@ -261,8 +270,10 @@ Three commits (`5362cc9`, `4abd9e7`, `1ead97b`) bundled into a single `git forma
 
 | Commit | Message |
 |--------|---------|
-| `1ead97b` | fix(ootle): improve rejection direction message for skipped minor versions |
-| `4abd9e7` | test: add Type::WellKnown SubstateValue compatibility regression |
 | `5362cc9` | feat(ootle): accept Esmeralda v0.57.0 as same-generation V049_RESET cohort |
+| `4abd9e7` | test: add Type::WellKnown SubstateValue compatibility regression |
+| `1ead97b` | fix(ootle): improve rejection direction message for skipped minor versions |
+| `2ca727a` | docs: add Esmeralda v0.57 qualification report |
+| `4237caa` | fix(delivery-review): tighten v0.57 to exactly 0.57.0; fix browser test; correct build provenance |
 
 Branch: `claude/great-shannon-6ete9p` (not pushed; awaiting approval).
