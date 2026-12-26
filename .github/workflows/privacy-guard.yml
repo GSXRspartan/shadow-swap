@@ -23,7 +23,7 @@ jobs:
         run: |
           set -uo pipefail
           # Personal / consumer email providers that must never appear, plus session URLs.
-          DENY_EMAIL='phildark\.pd@gmail\.com|@gmail\.com|@ymail\.com|@yahoo\.[a-z.]+|@hotmail\.[a-z.]+|@outlook\.[a-z.]+|@live\.[a-z.]+|@icloud\.com|@me\.com|@proton(mail)?\.(com|me)|@pm\.me|@aol\.com|@gmx\.[a-z.]+'
+          DENY_EMAIL='@gmail\.com|@ymail\.com|@yahoo\.[a-z.]+|@hotmail\.[a-z.]+|@outlook\.[a-z.]+|@live\.[a-z.]+|@icloud\.com|@me\.com|@proton(mail)?\.(com|me)|@pm\.me|@aol\.com|@gmx\.[a-z.]+'
           DENY_URL='claude\.ai/code/session_'
           if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
             base="${GITHUB_BASE_REF}"; git fetch -q origin "$base"
